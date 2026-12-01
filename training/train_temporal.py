@@ -23,9 +23,14 @@ import torch.nn.functional as F
 from timm.utils import ModelEmaV3
 
 from ev_pipeline.labels import CIVILIAN, IGNORE, VEHICLE_TYPES
-from ev_pipeline.models.temporal import build_temporal
+from ev_pipeline.models.temporal import build_temporal, from_checkpoint
 from training.build_sequences import SOURCE_IDS
 from training.common import binary_metrics, macro_f1
+
+
+def build_temporal_from(path: Path, device: torch.device) -> torch.nn.Module:
+    """Load a saved temporal checkpoint (used for hard-negative mining)."""
+    return from_checkpoint(torch.load(path, map_location="cpu", weights_only=False)).to(device).eval()
 
 
 def load_split(path: Path) -> dict[str, np.ndarray]:
@@ -54,7 +59,8 @@ def predict(model: torch.nn.Module, d: dict[str, np.ndarray], device: torch.devi
         types.append(torch.softmax(tl, 1).cpu().numpy())
         lights.append(torch.sigmoid(ll).cpu().numpy())
     pt, pl = np.concatenate(types), np.concatenate(lights)
-    return {"type_prob": pt, "light_prob": pl, "score": (1.0 - pt[:, CIVILIAN]) * pl}
+    return {"type_prob": pt, "light_prob": pl, "score": (1.0 - pt[:, CIVILIAN]) * pl,
+            "frozen_score": frozen_scores(model, d, device)}
 
 
 def evaluate(pred: dict[str, np.ndarray], d: dict[str, np.ndarray], threshold: float = 0.5) -> dict:
@@ -77,6 +83,13 @@ def evaluate(pred: dict[str, np.ndarray], d: dict[str, np.ndarray], threshold: f
     sel = valid & video
     res["decision_video"] = binary_metrics(target[sel], pred["score"][sel] >= threshold)
     res["decision_video"]["auc"] = auc(target[sel], pred["score"][sel])
+    # Threshold-free comparison: best F1 over thresholds on this split (selection on valid only).
+    best = max(((binary_metrics(target[sel], pred["score"][sel] >= t)["f1"], t) for t in np.arange(0.05, 0.96, 0.025)), default=(0.0, 0.5))
+    res["decision_video"]["f1_best"], res["decision_video"]["thr_best"] = float(best[0]), float(best[1])
+    if "frozen_score" in pred and len(pred["frozen_score"]):
+        # Emergency windows with the flicker removed must not be reported as "lights active".
+        res["frozen_fpr"] = float((pred["frozen_score"] >= threshold).mean())
+        res["frozen_fpr_at_best"] = float((pred["frozen_score"] >= best[1]).mean())
     # Clip level: a clip is positive when any matched emergency track window is positive.
     return res
 
@@ -90,6 +103,35 @@ def auc(y: np.ndarray, s: np.ndarray) -> float | None:
     ranks = np.empty(len(order))
     ranks[order] = np.arange(1, len(order) + 1)
     return float((ranks[: len(pos)].sum() - len(pos) * (len(pos) + 1) / 2) / (len(pos) * len(neg)))
+
+
+def freeze(x: torch.Tensor, m: torch.Tensor) -> torch.Tensor:
+    """Replace every window by one of its valid frames repeated over the valid positions.
+
+    The appearance stays, the temporal flicker disappears: such a window shows
+    an emergency vehicle whose lights are *not* flashing.
+    """
+    probs = m / m.sum(1, keepdim=True).clamp_min(1)
+    pick = torch.multinomial(probs.clamp_min(1e-8), 1).squeeze(1)
+    frame = x[torch.arange(len(x), device=x.device), pick]                 # (B, D)
+    out = frame[:, None, :].expand_as(x).clone()
+    out[..., :-6] += torch.randn_like(out[..., :-6]) * 0.01
+    out[..., -6:] *= 1.0 + torch.randn_like(out[..., -6:]) * 0.03
+    return out * (m[..., None] > 0)
+
+
+@torch.no_grad()
+def frozen_scores(model: torch.nn.Module, d: dict[str, np.ndarray], device: torch.device) -> np.ndarray:
+    """Decision scores of frozen copies of the light-positive emergency video windows."""
+    sel = (d["src"] != SOURCE_IDS["still"]) & (d["type"] >= 0) & (d["type"] != CIVILIAN) & (d["light"] == 1)
+    if not sel.any():
+        return np.zeros(0)
+    torch.manual_seed(0)
+    x = torch.from_numpy(d["x"][sel].astype(np.float32)).to(device)
+    m = torch.from_numpy(d["m"][sel]).to(device)
+    model.eval()
+    tl, ll, _ = model(freeze(x, m), m)
+    return ((1.0 - torch.softmax(tl, 1)[:, CIVILIAN]) * torch.sigmoid(ll)).cpu().numpy()
 
 
 def augment(x: torch.Tensor, m: torch.Tensor, emb_drop: float = 0.0) -> tuple[torch.Tensor, torch.Tensor]:
@@ -130,6 +172,15 @@ def train_one(kind: str, train: dict, valid: dict, args: argparse.Namespace, dev
         w_src[src == s] = 1.0 / (src == s).sum()
     pos = (train["light"] == 1)
     w_src[pos] *= 3.0  # light-positive windows are rare
+    em_off = (train["type"] >= 0) & (train["type"] != CIVILIAN) & (train["light"] == 0)
+    w_src[em_off] *= 3.0  # emergency vehicle with lights off: the hardest and rarest case
+    if args.hard_neg_model:
+        target, valid_t = decision_targets(train)
+        ref = build_temporal_from(args.hard_neg_model, device)
+        ref_score = predict(ref, train, device)["score"]
+        hard = valid_t & ~target & (ref_score >= args.hard_neg_thr)
+        w_src[hard] *= args.hard_neg_boost
+        print(kind, f"hard negatives: {int(hard.sum())} windows boosted x{args.hard_neg_boost}", flush=True)
     w_src /= w_src.sum()
     steps_per_epoch = max(1, n // args.batch)
     total = args.epochs * steps_per_epoch
@@ -153,8 +204,13 @@ def train_one(kind: str, train: dict, valid: dict, args: argparse.Namespace, dev
                     g["lr"] = lr
             idx = idx_all[b * args.batch : (b + 1) * args.batch]
             xb, mb = augment(X[idx], M[idx].clone(), args.emb_drop)
+            yt, yl, wb = YT[idx], YL[idx].clone(), W[idx]
+            if args.freeze_neg > 0:
+                em = (yt >= 0) & (yt != CIVILIAN) & (torch.rand_like(wb) < args.freeze_neg)
+                if em.any():
+                    xb[em] = freeze(xb[em], mb[em])
+                    yl[em] = 0
             tl, ll, _ = model(xb, mb)
-            yt, yl, wb = YT[idx], YL[idx], W[idx]
             lt = F.cross_entropy(tl, yt.clamp_min(0), weight=cw, reduction="none", label_smoothing=0.05)
             lt = (lt * wb * (yt >= 0)).sum() / ((wb * (yt >= 0)).sum() + 1e-6)
             lmask = (yl != IGNORE).float()
@@ -169,10 +225,14 @@ def train_one(kind: str, train: dict, valid: dict, args: argparse.Namespace, dev
             step += 1
             losses.append(loss.item())
         metrics = evaluate(predict(ema.module, valid, device), valid)
-        score = metrics["decision_video"]["f1"] + 0.5 * metrics.get("type_video", {}).get("macro_f1", 0.0)
+        dv = metrics["decision_video"]
+        if args.select == "auc":
+            score = (dv["auc"] or 0.0) + dv["f1_best"] + 0.5 * metrics.get("type_video", {}).get("macro_f1", 0.0)
+        else:
+            score = dv["f1"] + 0.5 * metrics.get("type_video", {}).get("macro_f1", 0.0)
         history.append({"epoch": epoch, "loss": float(np.mean(losses)), "time_s": round(time.time() - t0, 2), "valid": metrics})
         if epoch % 5 == 0 or epoch == args.epochs - 1:
-            print(kind, epoch, f"loss={np.mean(losses):.4f}", "dec_f1", round(metrics["decision_video"]["f1"], 4), "auc", metrics["decision_video"]["auc"], "type_f1", round(metrics.get("type_video", {}).get("macro_f1", 0), 4), flush=True)
+            print(kind, epoch, f"loss={np.mean(losses):.4f}", "dec_f1", round(metrics["decision_video"]["f1"], 4), "f1_best", round(dv["f1_best"], 4), "frozen", metrics.get("frozen_fpr_at_best"), "auc", round(dv["auc"] or 0, 4), "type_f1", round(metrics.get("type_video", {}).get("macro_f1", 0), 4), flush=True)
         if plateau is not None:
             plateau.step(score)
         if score > best:
@@ -187,10 +247,10 @@ def train_one(kind: str, train: dict, valid: dict, args: argparse.Namespace, dev
     return model.eval(), history
 
 
-def cpu_latency(model: torch.nn.Module, runs: int = 300) -> float:
+def cpu_latency(model: torch.nn.Module, window: int = 16, runs: int = 300) -> float:
     """Median single-window CPU latency of the PyTorch model in milliseconds."""
     model = model.cpu().eval()
-    x, m = torch.randn(1, 16, model.feat_mean.numel()), torch.ones(1, 16)
+    x, m = torch.randn(1, window, model.feat_mean.numel()), torch.ones(1, window)
     torch.set_num_threads(1)
     times = []
     with torch.no_grad():
@@ -220,19 +280,31 @@ def main() -> None:
     parser.add_argument("--scheduler", default="cosine", choices=["cosine", "plateau"], help="cosine annealing or ReduceLROnPlateau on the validation score")
     parser.add_argument("--patience", type=int, default=0, help="early stopping patience in epochs (0 = off)")
     parser.add_argument("--tag", default="", help="suffix of the output files")
+    parser.add_argument("--select", default="auc", choices=["auc", "f1"], help="epoch selection: AUC + best F1 (threshold-free) or F1 at 0.5")
+    parser.add_argument("--still-light-ignore", action="store_true", help="do not use emergency stills as light negatives")
+    parser.add_argument("--freeze-neg", type=float, default=0.0, help="probability of turning an emergency window into a frozen (lights not flashing) negative")
+    parser.add_argument("--hard-neg-model", type=Path, help="existing checkpoint used to mine hard negatives in train")
+    parser.add_argument("--hard-neg-thr", type=float, default=0.3)
+    parser.add_argument("--hard-neg-boost", type=float, default=4.0)
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     device = torch.device("cuda")
     train, valid, test = (load_split(args.seq / f"{s}.npz") for s in ("train", "valid", "test"))
+    if args.still_light_ignore:
+        # Still photos come from another domain; as light negatives they teach "photo -> no lights".
+        st = (train["src"] == SOURCE_IDS["still"]) & (train["type"] != CIVILIAN)
+        train["light"] = np.where(st, IGNORE, train["light"])
     report = {}
     for kind in args.models:
         model, history = train_one(kind, train, valid, args, device)
         test_metrics = evaluate(predict(model, test, device), test)
         valid_metrics = evaluate(predict(model, valid, device), valid)
-        torch.save({"kind": kind, "width": args.width, "state_dict": model.state_dict()}, args.out / f"temporal_{kind}{args.tag}.pt")
+        torch.save({"kind": kind, "width": args.width, "window": int(train["x"].shape[1]), "state_dict": model.state_dict()},
+                   args.out / f"temporal_{kind}{args.tag}.pt")
         report[kind] = {
             "params": sum(p.numel() for p in model.parameters()),
-            "cpu_latency_ms_torch_1thread": cpu_latency(model),
+            "window": int(train["x"].shape[1]),
+            "cpu_latency_ms_torch_1thread": cpu_latency(model, int(train["x"].shape[1])),
             "valid": valid_metrics,
             "test": test_metrics,
         }

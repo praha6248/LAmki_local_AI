@@ -216,7 +216,7 @@ def label_video(meta: dict, annotations: dict[str, list[dict]]) -> dict[int, int
     return link_fragments(tracks, labelled, max_gap=int(fps))
 
 
-def windows_for_track(tr: dict, step: int, stride: int, min_valid: int):
+def windows_for_track(tr: dict, step: int, stride: int, min_valid: int, window: int = WINDOW):
     """Yield ``(features, mask, first_frame, last_frame)`` windows of a track."""
     frames = np.asarray(tr["frames"])
     slots = (frames - frames[0]) // step
@@ -227,15 +227,16 @@ def windows_for_track(tr: dict, step: int, stride: int, min_valid: int):
     mask = np.zeros(n, np.float32)
     dense[slots] = tr["feats"]
     mask[slots] = 1.0
-    starts = range(0, max(1, n - WINDOW + 1), stride)
+    starts = range(0, max(1, n - window + 1), stride)
     for s in starts:
-        x = np.zeros((WINDOW, dense.shape[1]), np.float32)
-        m = np.zeros(WINDOW, np.float32)
-        seg = dense[s : s + WINDOW]
-        x[: len(seg)] = seg
-        m[: len(seg)] = mask[s : s + WINDOW]
+        x = np.zeros((window, dense.shape[1]), np.float32)
+        m = np.zeros(window, np.float32)
+        seg = dense[s : s + window]
+        # Right-aligned like the runtime buffer: the newest frame is always last.
+        x[window - len(seg) :] = seg
+        m[window - len(seg) :] = mask[s : s + window]
         if m.sum() >= min_valid:
-            yield x, m, int(frames[0] + s * step), int(frames[0] + (s + WINDOW - 1) * step)
+            yield x, m, int(frames[0] + s * step), int(frames[0] + (s + window - 1) * step)
 
 
 def assemble(args: argparse.Namespace) -> None:
@@ -273,7 +274,7 @@ def assemble(args: argparse.Namespace) -> None:
                 src, stride = "matched", args.em_stride
             else:
                 src, stride = "unmatched", args.civ_stride
-            for x, m, f0, f1 in windows_for_track(tr, step, stride, args.min_valid):
+            for x, m, f0, f1 in windows_for_track(tr, step, stride, args.min_valid, args.window):
                 if src == "matched":
                     yl = window_light(clip, f0 / fps, (f1 + 1) / fps, intervals, active)
                     add(split, x, m, labelled[tid], yl, 1.0, src, clip)
@@ -309,11 +310,12 @@ def add_stills(args: argparse.Namespace, add) -> None:
             continue
         per_split[row["split"]] += 1
         img = cv2.imread(str(args.crops / row["path"]))
-        frames = [_jitter(img, rng) for _ in range(WINDOW)]
+        frames = [_jitter(img, rng) for _ in range(args.window)]
         x = fx(frames)
         label = int(row["label"])
-        light = 0 if label == CIVILIAN else IGNORE
-        add(row["split"], x, np.ones(WINDOW, np.float32), label, light, 0.5, "still", row["path"])
+        # A still has no on/off alternation, so "flashing lights" is 0 by construction (optional).
+        light = 0 if label == CIVILIAN or args.still_light_neg else IGNORE
+        add(row["split"], x, np.ones(args.window, np.float32), label, light, 0.5, "still", row["path"])
 
 
 def _jitter(img: np.ndarray, rng: random.Random) -> np.ndarray:
@@ -343,6 +345,8 @@ def main() -> None:
     parser.add_argument("--unmatched-weight", type=float, default=0.3)
     parser.add_argument("--intersection-keep", type=float, default=0.5)
     parser.add_argument("--stills", action="store_true")
+    parser.add_argument("--window", type=int, default=WINDOW, help="samples per window (at about 15 FPS)")
+    parser.add_argument("--still-light-neg", action="store_true", help="label emergency stills as lights not flashing")
     args = parser.parse_args()
     args.max_stills = {"train": 6000, "valid": 1500, "test": 1500}
     if args.stage == "extract":

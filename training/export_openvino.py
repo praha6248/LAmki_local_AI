@@ -2,7 +2,7 @@
 
 * YOLO11n        -> INT8 (NNCF via Ultralytics), calibrated on dataset images;
 * student        -> FP16 and INT8 (NNCF PTQ on training crops), static batch;
-* temporal TCN/GRU -> FP32, dynamic batch, fixed 16-frame window;
+* temporal TCN/GRU -> FP32, dynamic batch, fixed window (length stored in the checkpoint);
 * DINOv2-S       -> FP16 (variant B appearance prior).
 """
 
@@ -82,8 +82,9 @@ def export_temporal(models: Path) -> None:
                 t, l, a = self.m(x, mask)
                 return t, l, a
 
-        example = (torch.zeros(2, WINDOW, FRAME_DIM), torch.ones(2, WINDOW))
-        ov_model = ov.convert_model(Wrap(model), example_input=example, input=[([-1, WINDOW, FRAME_DIM], ov.Type.f32), ([-1, WINDOW], ov.Type.f32)])
+        win = int(ckpt.get("window", WINDOW))
+        example = (torch.zeros(2, win, FRAME_DIM), torch.ones(2, win))
+        ov_model = ov.convert_model(Wrap(model), example_input=example, input=[([-1, win, FRAME_DIM], ov.Type.f32), ([-1, win], ov.Type.f32)])
         ov.save_model(ov_model, models / f"temporal_{kind}.xml", compress_to_fp16=False)
 
 

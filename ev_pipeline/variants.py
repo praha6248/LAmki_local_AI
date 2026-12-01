@@ -111,6 +111,8 @@ class EdgeConfig:
     min_box: int = 16
     lamp_every: int = 3
     lamp_conf: float = 0.25
+    detector_model: str = "yolo11n_int8_openvino_model/yolo11n.xml"
+    min_updates: int = 1   # temporal decisions a track needs before it may raise an alarm
 
 
 @dataclass
@@ -128,6 +130,7 @@ class _TrackBuffer:
     p_emergency: float = 0.0
     p_light: float = 0.0
     assessed: bool = False
+    updates: int = 0
     trace: deque = field(default_factory=lambda: deque(maxlen=90))
 
 
@@ -139,7 +142,7 @@ class _BaseEdgeDetector:
     def __init__(self, cfg: EdgeConfig) -> None:
         """Compile the YOLO detector."""
         self.cfg = cfg
-        self.yolo = YoloDetector(cfg.models_dir / "yolo11n_int8_openvino_model" / "yolo11n.xml", cfg.detector_device, conf=cfg.det_conf)
+        self.yolo = YoloDetector(cfg.models_dir / cfg.detector_model, cfg.detector_device, conf=cfg.det_conf)
         self.fps = 30.0
         self.frame_index = 0
         self.tracker = VehicleTracker()
@@ -209,7 +212,7 @@ class _BaseEdgeDetector:
         else:
             st.below += 1
             st.above = 0
-        if not st.active and st.above >= self.cfg.attack:
+        if not st.active and st.above >= self.cfg.attack and getattr(st, "updates", self.cfg.min_updates) >= self.cfg.min_updates:
             st.active = True
         elif st.active and st.below >= self.cfg.release:
             st.active = False
@@ -228,9 +231,16 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
         self.embed_size = int(self.embed.input(0).get_partial_shape()[2].get_length())
         self.temporal, _ = compile_with_fallback(cfg.models_dir / f"temporal_{cfg.temporal}.xml", cfg.temporal_device)
         self.temporal_req = self.temporal.create_infer_request()
+        # Window length is a property of the exported temporal model.
+        self.window = int(self.temporal.input(0).get_partial_shape()[1].get_length())
         self.flash = FlashAnalyzer()
         self.pool = ThreadPoolExecutor(max_workers=4)
         self.buffers: dict[int, _TrackBuffer] = {}
+
+    def _new_buffer(self) -> _TrackBuffer:
+        """Track buffer sized to the temporal window of the loaded model."""
+        w = self.window
+        return _TrackBuffer(feats=deque(maxlen=w), masks=deque(maxlen=w), flash=deque(maxlen=w))
 
     def start_video(self, fps: float) -> None:
         """Reset tracker and buffers."""
@@ -275,21 +285,23 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
             self.timings["flash"], self.timings["type"] = t1 - t0, t1 - t0
             ready = []
             for t, e, (f, grid) in zip(tracks, emb, flash):
-                buf = self.buffers.setdefault(t.track_id, _TrackBuffer())
+                if t.track_id not in self.buffers:
+                    self.buffers[t.track_id] = self._new_buffer()
+                buf = self.buffers[t.track_id]
                 buf.feats.append(np.concatenate([e, f]))
                 buf.masks.append(1.0)
                 buf.flash.append(grid)
                 buf.trace.append(float(f[:3].sum()))
-                if len(buf.feats) >= WINDOW // 2:
+                if len(buf.feats) >= self.window // 2:
                     ready.append(t.track_id)
             if ready:
-                x = np.zeros((len(ready), WINDOW, emb.shape[1] + 6), np.float32)
-                m = np.zeros((len(ready), WINDOW), np.float32)
+                x = np.zeros((len(ready), self.window, emb.shape[1] + 6), np.float32)
+                m = np.zeros((len(ready), self.window), np.float32)
                 for i, tid in enumerate(ready):
                     buf = self.buffers[tid]
                     n = len(buf.feats)
-                    x[i, WINDOW - n :] = np.stack(buf.feats)
-                    m[i, WINDOW - n :] = 1.0
+                    x[i, self.window - n :] = np.stack(buf.feats)
+                    m[i, self.window - n :] = 1.0
                 t2 = time.perf_counter()
                 res = self.temporal_req.infer({0: x, 1: m})
                 type_logits, light_logit = res[0], res[1]
@@ -300,6 +312,7 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
                     buf = self.buffers[tid]
                     buf.p_emergency, buf.p_light = float(1.0 - pt[i, CIVILIAN]), float(pl[i])
                     buf.assessed = True
+                    buf.updates += 1
                     buf.score = buf.p_emergency * buf.p_light
                     em = pt[i].copy()
                     em[CIVILIAN] = -1
@@ -317,7 +330,7 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
                     "color": None, "transitions": 0, "flashing": buf.score >= self.cfg.threshold, "alternating": False, "active": buf.active,
                     # Two independent assessments (shown separately by the GUI).
                     "assessed": buf.assessed, "emergency_type": VEHICLE_TYPES[buf.vehicle_type],
-                    "emergency_prob": buf.p_emergency, "light_prob": buf.p_light,
+                    "emergency_prob": buf.p_emergency, "light_prob": buf.p_light, "updates": buf.updates,
                 }
             if buf is None or not buf.active:
                 continue

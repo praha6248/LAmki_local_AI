@@ -1,0 +1,192 @@
+{
+ "A-tcn": {
+  "wideo/dlugie/test/straz_pozarna/US/ev_003.mp4": {
+   "resolution": "640x360",
+   "fps_median": 43.91036848517969,
+   "ms_mean": 22.63119729358458,
+   "ms_p95": 35.12617719879927,
+   "stage_ms_mean": {
+    "detect": 11.784646889816173,
+    "flash": 5.460882793634424,
+    "type": 5.460882793634424,
+    "decision": 0.3572407706688455
+   }
+  },
+  "wideo/dlugie/test/straz_pozarna/US/ev_004.mp4": {
+   "resolution": "1280x720",
+   "fps_median": 43.06042868188448,
+   "ms_mean": 22.156802658618886,
+   "ms_p95": 35.60713930055499,
+   "stage_ms_mean": {
+    "detect": 12.021032089765429,
+    "flash": 5.972030527632812,
+    "type": 5.972030527632812,
+    "decision": 0.30146296204324685
+   }
+  },
+  "wideo/skrzyzowania/test/sygnalizacja_swietlna/GB/tl_017.mp4": {
+   "resolution": "1280x720",
+   "fps_median": 54.64077636992335,
+   "ms_mean": 16.836060379312677,
+   "ms_p95": 22.203627550152305,
+   "stage_ms_mean": {
+    "detect": 11.432185862025202,
+    "flash": 5.114652489684322,
+    "type": 5.114652489684322,
+    "decision": 0.22572351727235243
+   }
+  }
+ },
+ "A-gru": {
+  "wideo/dlugie/test/straz_pozarna/US/ev_003.mp4": {
+   "resolution": "640x360",
+   "fps_median": 50.388194430484596,
+   "ms_mean": 19.642784944954414,
+   "ms_p95": 31.013856249410306,
+   "stage_ms_mean": {
+    "detect": 9.908957710983461,
+    "flash": 5.2507888165464385,
+    "type": 5.2507888165464385,
+    "decision": 0.3352855136479174
+   }
+  },
+  "wideo/dlugie/test/straz_pozarna/US/ev_004.mp4": {
+   "resolution": "1280x720",
+   "fps_median": 49.34165282979575,
+   "ms_mean": 19.71107419310007,
+   "ms_p95": 32.032269101000566,
+   "stage_ms_mean": {
+    "detect": 10.48889105523844,
+    "flash": 5.6654360689898215,
+    "type": 5.6654360689898215,
+    "decision": 0.3015231033902543
+   }
+  },
+  "wideo/skrzyzowania/test/sygnalizacja_swietlna/GB/tl_017.mp4": {
+   "resolution": "1280x720",
+   "fps_median": 63.31017237152756,
+   "ms_mean": 15.180722034472575,
+   "ms_p95": 20.75918615119008,
+   "stage_ms_mean": {
+    "detect": 9.919478899848462,
+    "flash": 4.960510872328526,
+    "type": 4.960510872328526,
+    "decision": 0.23611881386324088
+   }
+  }
+ },
+ "B": {
+  "wideo/dlugie/test/straz_pozarna/US/ev_003.mp4": {
+   "resolution": "640x360",
+   "fps_median": 76.11022556851435,
+   "ms_mean": 21.318830160536656,
+   "ms_p95": 60.470497250935296,
+   "stage_ms_mean": {
+    "detect": 3.381045330411951,
+    "flash": 2.8937769082804485,
+    "type": 14.99628273845576,
+    "decision": 0.0
+   }
+  },
+  "wideo/dlugie/test/straz_pozarna/US/ev_004.mp4": {
+   "resolution": "1280x720",
+   "fps_median": 72.12269310326131,
+   "ms_mean": 25.587949193103324,
+   "ms_p95": 64.20563764932012,
+   "stage_ms_mean": {
+    "detect": 3.547849765602913,
+    "flash": 4.919276572513025,
+    "type": 17.07071172748893,
+    "decision": 0.0
+   }
+  },
+  "wideo/skrzyzowania/test/sygnalizacja_swietlna/GB/tl_017.mp4": {
+   "resolution": "1280x720",
+   "fps_median": 94.48200968732783,
+   "ms_mean": 12.869083106902666,
+   "ms_p95": 36.885010449259426,
+   "stage_ms_mean": {
+    "detect": 3.327966741437257,
+    "flash": 4.361771427560096,
+    "type": 5.1485694930682975,
+    "decision": 0.0
+   }
+  }
+ },
+ "B-fusion": {
+  "wideo/dlugie/test/straz_pozarna/US/ev_003.mp4": {
+   "resolution": "640x360",
+   "fps_median": 77.2623895608502,
+   "ms_mean": 21.848508711010346,
+   "ms_p95": 60.142070547590265,
+   "stage_ms_mean": {
+    "detect": 3.340354105402927,
+    "flash": 3.521584256772041,
+    "type": 14.954399843991936,
+    "decision": 0.0
+   }
+  },
+  "wideo/dlugie/test/straz_pozarna/US/ev_004.mp4": {
+   "resolution": "1280x720",
+   "fps_median": 71.12504530266541,
+   "ms_mean": 25.417854486207442,
+   "ms_p95": 63.52903594870442,
+   "stage_ms_mean": {
+    "detect": 3.5741661069488178,
+    "flash": 4.640935820799345,
+    "type": 17.17076140348268,
+    "decision": 0.0
+   }
+  },
+  "wideo/skrzyzowania/test/sygnalizacja_swietlna/GB/tl_017.mp4": {
+   "resolution": "1280x720",
+   "fps_median": 568.5903310779968,
+   "ms_mean": 10.00744337241109,
+   "ms_p95": 35.798359450018324,
+   "stage_ms_mean": {
+    "detect": 3.345896069016629,
+    "flash": 1.5236847828607003,
+    "type": 5.116468903449051,
+    "decision": 0.0
+   }
+  }
+ },
+ "K": {
+  "wideo/dlugie/test/straz_pozarna/US/ev_003.mp4": {
+   "resolution": "640x360",
+   "fps_median": 23.104719031117433,
+   "ms_mean": 50.18579943119663,
+   "ms_p95": 69.99776340035169,
+   "stage_ms_mean": {
+    "detect": 41.196592165202055,
+    "flash": 2.095562454095829,
+    "type": 6.859408610121512,
+    "decision": 0.009394912822161365
+   }
+  },
+  "wideo/dlugie/test/straz_pozarna/US/ev_004.mp4": {
+   "resolution": "1280x720",
+   "fps_median": 14.211516263770088,
+   "ms_mean": 64.15827471379278,
+   "ms_p95": 97.52695930073969,
+   "stage_ms_mean": {
+    "detect": 42.6209959414901,
+    "flash": 2.8389350103429147,
+    "type": 18.657970096620407,
+    "decision": 0.012305303331733488
+   }
+  },
+  "wideo/skrzyzowania/test/sygnalizacja_swietlna/GB/tl_017.mp4": {
+   "resolution": "1280x720",
+   "fps_median": 22.696392479673122,
+   "ms_mean": 49.888128031031144,
+   "ms_p95": 70.95342014981725,
+   "stage_ms_mean": {
+    "detect": 41.70489024120264,
+    "flash": 2.600608124352032,
+    "type": 5.554942158527536,
+    "decision": 0.007100655232628422
+   }
+  }
+ }
+}
