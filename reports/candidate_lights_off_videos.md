@@ -92,7 +92,7 @@ Uwaga: 5 z 7 klipów Pixabay wygląda na generowane przez AI (nierealne odbicia,
 | 9 | https://commons.wikimedia.org/wiki/File:Police_municipale_de_Poissy_en_intervention.ogg | Kevin.B | CC BY-SA 4.0 | 6.8 s | 2.8 | 1920x1080 @ 30 fps | **ON (blue)** | municipal police car (FR), parked, front 3/4 | lo_wiki_police_municipale_de_poissy_en_intervention.ogg |
 | 10 | https://commons.wikimedia.org/wiki/File:Akuttbil,_Ambulance_Volvo_in_Oslo_(2021).ogg | Kevin.B | CC BY-SA 4.0 | 6.8 s | 7.1 | 1920x1080 @ 30 fps | **ON (blue)** | ambulance car (NO), driving past | lo_wiki_akuttbil_ambulance_volvo_in_oslo_2021.ogg |
 
-Atrybucja (autor, licencja, URL) jest w ; CC BY-SA wymaga jej przy każdej redystrybucji.
+Atrybucja (autor, licencja, URL) jest w `manifest_wiki.json`; CC BY-SA wymaga jej przy każdej redystrybucji.
 
 
 ## Nie pobrane / do decyzji
