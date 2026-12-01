@@ -8,6 +8,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -111,6 +112,10 @@ class EdgeConfig:
     emergency_threshold: float = 0.85
     warning_lights_threshold: float = 0.55
     min_type_prob: float = 0.0  # optional gate on p_emergency before combined decision alarm
+    # Optional second temporal model whose light probability replaces the main model's
+    # (composite decision: vehicle type from ``temporal``, flashing from ``light_temporal``).
+    # ``temporal="tcn_lab+tcn2d_grid"`` is a shorthand for the same.
+    light_temporal: str | None = None
     buffer_ttl_s: float = 1.0  # keep track buffers alive across short ByteTrack occlusions
 
 
@@ -132,6 +137,7 @@ class _TrackBuffer:
     masks: deque = field(default_factory=lambda: deque(maxlen=WINDOW))
     flash: deque = field(default_factory=lambda: deque(maxlen=WINDOW))
     grids: deque = field(default_factory=lambda: deque(maxlen=WINDOW))
+    feats_light: deque = field(default_factory=lambda: deque(maxlen=WINDOW))
     combined: _AlarmState = field(default_factory=_AlarmState)
     emergency: _AlarmState = field(default_factory=_AlarmState)
     warning_lights: _AlarmState = field(default_factory=_AlarmState)
@@ -265,7 +271,9 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
         )
         self.embed_device = self.embedder.device
         self.embed_size = self.embedder.size
-        self.temporal, _ = compile_with_fallback(cfg.models_dir / f"temporal_{cfg.temporal}.xml", cfg.temporal_device)
+        main_temporal, _, light_temporal = cfg.temporal.partition("+")
+        light_temporal = cfg.light_temporal or light_temporal or None
+        self.temporal, _ = compile_with_fallback(cfg.models_dir / f"temporal_{main_temporal}.xml", cfg.temporal_device)
         self.temporal_req = self.temporal.create_infer_request()
         # Window length is a property of the exported temporal model.
         t_shape = self.temporal.input(0).get_partial_shape()
@@ -282,9 +290,36 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
         self.flash = FlashAnalyzer(extended=extended)
         # 6-D models without a grid (tcn_lab) were trained on the legacy photometry, see flash_legacy.py
         self.legacy_flash = None if extended or self.use_grid else LegacyFlashAnalyzer()
+        self.light_head = self._load_light_head(light_temporal) if light_temporal else None
         self._prev_frame: np.ndarray | None = None
         self.pool = ThreadPoolExecutor(max_workers=4)
         self.buffers: dict[int, _TrackBuffer] = {}
+
+    def _load_light_head(self, name: str) -> SimpleNamespace:
+        """Compile the optional light model and work out its feature layout."""
+        model, _ = compile_with_fallback(self.cfg.models_dir / f"temporal_{name}.xml", self.cfg.temporal_device)
+        shape = model.input(0).get_partial_shape()
+        window, feat_dim = int(shape[1].get_length()), int(shape[2].get_length())
+        if window != self.window:
+            raise ValueError(f"light model window {window} differs from the main model window {self.window}")
+        flash_dim = feat_dim - self.embedder.embed_dim
+        use_grid = flash_dim - NUM_GRID_FEATURES in (NUM_FLASH_FEATURES, NUM_EXTENDED_FLASH_FEATURES)
+        extended = flash_dim - (NUM_GRID_FEATURES if use_grid else 0) == NUM_EXTENDED_FLASH_FEATURES
+        return SimpleNamespace(name=name, req=model.create_infer_request(), feat_dim=feat_dim, use_grid=use_grid,
+                               flash=FlashAnalyzer(extended=extended),
+                               legacy=None if extended or use_grid else LegacyFlashAnalyzer())
+
+    def _light_feats(self, crop: np.ndarray, ref: float | None, grid: np.ndarray | None) -> tuple[np.ndarray, float]:
+        """Flash (and flicker-grid) features of one crop in the light model's layout, plus its roof median."""
+        head = self.light_head
+        if head.legacy is not None:
+            feats, _ = head.legacy.analyze(crop)
+            roof_med = 0.0
+        else:
+            feats, _, roof_med = head.flash.analyze_with_level(crop, ref_value=ref)
+        if head.use_grid:
+            feats = np.concatenate([feats, grid])
+        return feats, roof_med
 
     @property
     def independent_alerts(self) -> tuple[bool, bool]:
@@ -371,6 +406,8 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
             elif sampled:
                 buf.feats.append(zero_feat)
                 buf.masks.append(0.0)
+                if self.light_head is not None:
+                    buf.feats_light.append(np.zeros(self.light_head.feat_dim, dtype=np.float32))
 
     def detect(self, frame: np.ndarray) -> list[Detection]:
         """Process one BGR frame and return active emergency vehicles."""
@@ -402,19 +439,29 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
             emb = self._embed(crops)
             self.timings["type"] = time.perf_counter() - t_e0
             flash = flash_future.result()
-            if self.use_grid:
+            grids = None
+            if self.use_grid or (self.light_head is not None and self.light_head.use_grid):
                 grids = [flicker_grid(frame, prev_frame, t.box) for t in tracks]
+            if self.use_grid:
                 flash = [(np.concatenate([f, g]), grid, rm) for (f, grid, rm), g in zip(flash, grids)]
+            light = None
+            if self.light_head is not None:
+                light = [self._light_feats(c, r, None if grids is None else g)
+                         for c, r, g in zip(crops, refs, grids if grids is not None else [None] * len(crops))]
             self.timings["flash"] = max(0.0, time.perf_counter() - t_f0 - self.timings["type"])
             ready = []
-            for t, e, (f, grid, roof_med) in zip(tracks, emb, flash):
+            for k, (t, e, (f, grid, roof_med)) in enumerate(zip(tracks, emb, flash)):
                 if t.track_id not in self.buffers:
                     self.buffers[t.track_id] = self._new_buffer(index)
                 buf = self.buffers[t.track_id]
                 buf.last_seen = index
+                if light is not None and roof_med <= 0:
+                    roof_med = light[k][1]   # legacy main model: roof baseline from the light model's photometry
                 if roof_med > 0:
                     buf.roof_levels.append(roof_med)
                 buf.feats.append(np.concatenate([e, f]))
+                if light is not None:
+                    buf.feats_light.append(np.concatenate([e, light[k][0]]).astype(np.float32))
                 buf.masks.append(1.0)
                 buf.flash.append(grid)
                 if self.use_grid:
@@ -436,6 +483,13 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
                 pt = np.exp(type_logits - type_logits.max(1, keepdims=True))
                 pt /= pt.sum(1, keepdims=True)
                 pl = 1.0 / (1.0 + np.exp(-light_logit.reshape(-1)))
+                if self.light_head is not None:
+                    x2 = np.zeros((len(ready), self.window, self.light_head.feat_dim), np.float32)
+                    for i, tid in enumerate(ready):
+                        feats = self.buffers[tid].feats_light
+                        x2[i, self.window - len(feats):] = np.stack(feats)
+                    res2 = self.light_head.req.infer({0: x2, 1: m})
+                    pl = 1.0 / (1.0 + np.exp(-np.asarray(res2[1]).reshape(-1)))
                 for i, tid in enumerate(ready):
                     buf = self.buffers[tid]
                     buf.p_emergency, buf.p_light = float(1.0 - pt[i, CIVILIAN]), float(pl[i])
