@@ -55,3 +55,34 @@ Reports: `reports/runs/20261201_1942` (share 0.5) and `reports/runs/20261201_203
   appearance embedding (128-D) more than on the 6 flash features. The next step should
   attack this directly: a light decision that only sees the flash features (or a
   flicker-evidence gate on the alarm), with the embedding used for the vehicle type only.
+
+## Light decision from temporal changes only (tcn2d)
+
+The runtime score is P(emergency vehicle) x P(lights flashing). In tcn_lab both heads
+read the same features, so appearance leaks into the light decision (frozen-window
+FPR 72 % at the best window threshold). Two-stream models were trained on the real
+data only (same recipe as tcn_lab):
+
+* `tcn2`: the light stream does not see the embedding but does see the absolute
+  photometric level; frozen-window FPR 76 %.
+* `tcn2d` (new kind): the light stream sees only frame differences and deviations
+  from the window mean. A static window gives a constant light score of about 0.14
+  (frozen-window FPR 1.8 % on valid). Window-level decision AUC 0.908 valid / 0.923
+  test (tcn_lab 0.886 valid).
+
+End to end (tuned on real valid, real test once):
+
+| Model | Valid recall | Valid FA intersections | Test recall | Test FA intersections | Test FA lights off | CARLA off parked |
+|---|---|---|---|---|---|---|
+| **tcn_lab** | 74 % | 18 % | **73 %** | 0 % | 1/2 | 42 % |
+| tcn2d | 52 % | 9 % | 30 % | 0 % | 1/2 | 17 % |
+| tcn2 | 37 % | 9 % | 13 % | 0 % | 0/2 | 8 % |
+| tcn_lab gated by tcn2d >= 0.15 | 74 % | 9 % | 60 % | 0 % | 1/2 | - |
+
+tcn2d removes most lights-off alarms in CARLA, but on real video it misses too many
+flashing vehicles: for many real tracks the 6-D crop-level flash features show no
+measurable dynamics, so a light decision that relies on changes alone has nothing
+to go on. The bottleneck is the flash signal itself, not the architecture. Next
+candidates: the 12-D extended flash features (blown halo, left/right halves) and
+flash features measured on the roof ROI instead of the whole crop. tcn_lab stays
+the default.
