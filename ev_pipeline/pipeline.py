@@ -32,6 +32,8 @@ class PipelineConfig:
     prefetch: int = 8
     hw_decode: bool = False
     encoder: str = "cv2"
+    mqtt_address: str | None = None
+    mqtt_topic: str = "lamki/emergency"
 
 
 @dataclass
@@ -61,6 +63,7 @@ def run_pipeline(config: PipelineConfig, detector: Detector | None = None) -> Pi
     interrupted = False
     sink: VideoSink | None = None
     metadata: JsonMetadataWriter | None = None
+    publisher = None
     window: DisplayWindow | None = None
 
     with VideoSource(config.input_path, prefetch=config.prefetch, hw_decode=config.hw_decode) as source:
@@ -76,6 +79,10 @@ def run_pipeline(config: PipelineConfig, detector: Detector | None = None) -> Pi
                 sink = VideoSink(config.output_video, info.fps, frame_size, encoder=config.encoder)
             if config.output_json is not None:
                 metadata = JsonMetadataWriter(config.output_json, video=info.to_dict())
+            if config.mqtt_address:
+                from .mqtt import MqttPublisher
+
+                publisher = MqttPublisher(config.mqtt_address, config.mqtt_topic)
             if config.display:
                 window = DisplayWindow(frame_size, editor)
                 log.info(CONTROLS_HELP)
@@ -101,6 +108,8 @@ def run_pipeline(config: PipelineConfig, detector: Detector | None = None) -> Pi
                     sink.write(frame)
                 if metadata is not None:
                     metadata.write(result)
+                if publisher is not None:
+                    publisher.write(result)
                 keep_running = window.show(frame) if window is not None else True
                 elapsed = time.perf_counter() - started
                 meter.update(elapsed)
@@ -116,6 +125,8 @@ def run_pipeline(config: PipelineConfig, detector: Detector | None = None) -> Pi
                 sink.close()
             if metadata is not None:
                 metadata.close(summary.to_dict())
+            if publisher is not None:
+                publisher.close(summary.to_dict())
             if window is not None:
                 window.close()
 

@@ -180,7 +180,9 @@ class ApproachEstimator:
         elif ysl is not None:
             st.in_region = y_now >= ysl
         if k > 0:
-            st.ttc_s = 1.0 / k
+            # The regression rate belongs to the middle of the window; at constant speed the time to
+            # contact shrinks by one second per second, so move it to the current frame.
+            st.ttc_s = max(1.0 / k - (t[-1] - t.mean()), 1e-3)
             if ysl is None:
                 eta = st.ttc_s
             else:
@@ -191,7 +193,7 @@ class ApproachEstimator:
             ih = c.image_height_px or img_h
             z = c.focal_px * c.camera_height_m / (g_now * ih)
             st.distance_m = z
-            st.speed_mps = z * k
+            st.speed_mps = z / st.ttc_s if st.ttc_s else z * k
             if ysl is not None and ysl > c.horizon_y:
                 st.distance_to_stop_m = z - c.focal_px * c.camera_height_m / ((ysl - c.horizon_y) * ih)
         return st

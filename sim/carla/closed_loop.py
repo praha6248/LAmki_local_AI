@@ -434,7 +434,7 @@ def main() -> int:
         if ev is None:
             raise RuntimeError("emergency vehicle spawn failed")
         actors.append(ev)
-        ev_wp0 = world.get_map().get_waypoint(ev.get_location())
+        ev_wp0 = ev_stop.previous(approach)[0]  # the actor location is not valid before the first tick
 
         # Background traffic, kept off the emergency vehicle's approach lane.
         civ_bps = [b for b in lib.filter("vehicle.*") if not (b.has_attribute("special_type") and
@@ -463,7 +463,8 @@ def main() -> int:
             # Straight waypoint path from the spawn point through J1 (and the corridor) for the pursuit driver.
             def yawd(p_, q_):
                 return abs(((p_ - q_) + 180) % 360 - 180)
-            wp = world.get_map().get_waypoint(ev.get_location())
+            # (an actor's location is only valid after the first tick, so start from the spawn waypoint)
+            wp = (ev_stop.previous(approach + 10) or [ev_stop])[0]
             y0 = ev_stop.transform.rotation.yaw
             for _ in range(int((approach + 500) / 2)):
                 drive_path.append(wp.transform.location)
@@ -471,6 +472,8 @@ def main() -> int:
                 if not nx:
                     break
                 wp = min(nx, key=lambda q: yawd(q.transform.rotation.yaw, y0))
+                if yawd(wp.transform.rotation.yaw, y0) > 40:
+                    break  # end of the straight route: the EV stops there
             drive_path = np.array([[q.x, q.y] for q in drive_path])
         else:
             ev.set_autopilot(True, a.tm_port)
@@ -581,6 +584,7 @@ def main() -> int:
         ev_events = dict(signal_on=None, ev_visible=None, first_raw_alarm=None, alarm=None, preempt_command=None,
                          ev_green=None, ev_at_stop_line=None, ev_cleared=None, restore=None, ev_min_speed_after_signal=None)
         streak, frames_log = 0, open(out / "frames.jsonl", "w")
+        j1_dist = None
         jev = {j["name"]: dict(request=None, reason=None, ev_green=None, at_stop=None, cleared=None) for j in junctions}
         light_log = {j["name"]: [] for j in junctions}
         lat_rows = []
@@ -593,7 +597,12 @@ def main() -> int:
             active = t >= a.signal_on
             ev.set_light_state(VLS((VLS.Special1 if active else VLS.NONE) | base_lights))
             if len(drive_path):
-                ev.apply_control(pursuit_control(ev, drive_path, a.ev_speed / 3.6, world.get_actors().filter("vehicle.*")))
+                ctl_ = pursuit_control(ev, drive_path, a.ev_speed / 3.6, world.get_actors().filter("vehicle.*"))
+                ev.apply_control(ctl_)
+                if i % 10 == 0 and i < 90 and os.environ.get("CL_DEBUG"):
+                    tfd = ev.get_transform()
+                    print("pursuit", i, round(tfd.location.x, 2), round(tfd.location.y, 2), round(tfd.rotation.yaw, 1),
+                          drive_path[:3].round(1).tolist(), round(ctl_.throttle, 2), round(ctl_.steer, 2), round(ctl_.brake, 2), flush=True)
             if i >= 0 and ctrl is not None:
                 ctrl.step(t)
             world.tick()
@@ -693,6 +702,8 @@ def main() -> int:
                     jev[nm]["ev_green"] = t
                 sl_loc, fwd = j["stop"].transform.location, j["stop"].transform.get_forward_vector()
                 front = (loc - sl_loc).x * fwd.x + (loc - sl_loc).y * fwd.y + half_len
+                if nm == "J1":
+                    j1_dist = -front
                 if front > 0 and jev[nm]["at_stop"] is None and (nm == "J1" or jev["J1"]["at_stop"] is not None):
                     jev[nm]["at_stop"] = t
                 pc = (loc - j["center"]).x * fwd.x + (loc - j["center"]).y * fwd.y
@@ -791,7 +802,7 @@ def main() -> int:
                                              detector=res, alarm_raw=alarm_raw, alarm=alarm_deb, controller=list(state_txt),
                                              signals={nm: m for nm, m in sig.items()}, lights={j["name"]: light_log[j["name"]][-1][1] for j in junctions},
                                              ev_light=str(ev_tl.get_state()), ev_speed_kmh=round(speed, 1),
-                                             ev_xy=[round(loc.x, 2), round(loc.y, 2)])) + "\n")
+                                             ev_xy=[round(loc.x, 2), round(loc.y, 2)], ev_dist_to_stop_m=round(j1_dist, 2))) + "\n")
             if i % 90 == 0:
                 print(f"t={t:5.1f}s ctrl={state_txt} alarm={alarm_raw} det={res.get('ms')}ms ev={ev_est}", flush=True)
         enc.stdin.close()
@@ -854,11 +865,22 @@ def main() -> int:
                 fr = json.loads(line)
                 ev_ = ((fr["detector"].get("edge") or {}).get("ev")) or {}
                 if ev_.get("eta_s") is not None and fr["t"] < e["ev_at_stop_line"]:
-                    rows.append((fr["t"], ev_["eta_s"], e["ev_at_stop_line"] - fr["t"], ev_.get("direction")))
+                    v_ = fr["ev_speed_kmh"] / 3.6
+                    cv = fr["ev_dist_to_stop_m"] / v_ if v_ > 1.0 else None
+                    rows.append((fr["t"], ev_["eta_s"], e["ev_at_stop_line"] - fr["t"], ev_.get("direction"), cv,
+                                 ev_.get("distance_to_stop_m"), fr["ev_dist_to_stop_m"]))
             if rows:
                 err = np.array([r[1] - r[2] for r in rows])
+                cv_err = np.array([r[1] - r[4] for r in rows if r[4] is not None])
+                d_err = np.array([r[5] - r[6] for r in rows if r[5] is not None])
                 summary["eta_eval"] = dict(n=len(rows), mae_s=round(float(np.abs(err).mean()), 3),
                                            median_abs_s=round(float(np.median(np.abs(err))), 3), bias_s=round(float(err.mean()), 3),
+                                           vs_constant_velocity=None if not len(cv_err) else dict(
+                                               n=len(cv_err), mae_s=round(float(np.abs(cv_err).mean()), 3),
+                                               median_abs_s=round(float(np.median(np.abs(cv_err))), 3)),
+                                           distance_to_stop=None if not len(d_err) else dict(
+                                               n=len(d_err), median_abs_m=round(float(np.median(np.abs(d_err))), 2),
+                                               bias_m=round(float(d_err.mean()), 2)),
                                            at_request=next(([round(r[1], 2), round(r[2], 2)] for r in rows
                                                             if jev["J1"]["request"] is not None and r[0] >= jev["J1"]["request"]), None))
         json.dump(summary, open(out / "events.json", "w"), indent=1)

@@ -132,6 +132,7 @@ class Junction:
         self.eta = None            # (t_msg, eta_s at that time) of this junction's arrival estimate
         self.last_det = {}
         self.reason = ""
+        self.speeds = []
 
     def on_detection(self, m):
         """Camera junction: decide on priority from the edge message."""
@@ -150,8 +151,12 @@ class Junction:
         """Downstream junction: arrival estimate from the upstream camera junction's ETA."""
         if self.camera or self.cleared:
             return
-        v = m.get("speed_mps") or self.default_speed
-        v = min(max(v, 3.0), 30.0)
+        # Speed: median of the recent plausible camera estimates (single estimates are noisy and drop
+        # to zero when the vehicle slows inside the camera junction).
+        if m.get("speed_mps") is not None and 3.0 <= m["speed_mps"] <= 30.0:
+            self.speeds.append(float(m["speed_mps"]))
+            self.speeds = self.speeds[-60:]
+        v = float(sorted(self.speeds)[len(self.speeds) // 2]) if self.speeds else self.default_speed
         self.eta = (m["t"], float(m["eta_s"]) + self.offset_m / v)
 
     def eta_now(self, t):

@@ -40,8 +40,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--hw-decode", action="store_true", help="request VA-API hardware decoding (Python backend)")
     parser.add_argument("--encoder", default="cv2", choices=["cv2", "qsv"], help="video encoder (qsv = FFmpeg h264_qsv)")
     parser.add_argument("--zero-copy", action="store_true", help="DL Streamer: keep frames in Intel iGPU VASurface memory with vaapi-surface-sharing")
-    parser.add_argument("--mqtt-address", help="DL Streamer: publish per-frame metadata to an MQTT broker (host:port)")
-    parser.add_argument("--mqtt-topic", default="lamki/emergency", help="DL Streamer: MQTT topic for published alerts")
+    parser.add_argument("--mqtt-address", help="publish per-frame metadata to an MQTT broker (host:port); Python backend: paho-mqtt, "
+                        "plus alarm changes on <topic>/alert (retained), DL Streamer: gvametapublish")
+    parser.add_argument("--mqtt-topic", default="lamki/emergency", help="MQTT topic for the published metadata")
     parser.add_argument("--print-gst-pipeline", action="store_true", help="DL Streamer: print the resolved gst-launch-1.0 pipeline and exit")
     parser.add_argument("--log-level", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR"])
     return parser
@@ -72,6 +73,8 @@ def config_from_args(args: argparse.Namespace) -> PipelineConfig:
         prefetch=args.prefetch,
         hw_decode=args.hw_decode,
         encoder=args.encoder,
+        mqtt_address=args.mqtt_address,
+        mqtt_topic=args.mqtt_topic,
     )
 
 
