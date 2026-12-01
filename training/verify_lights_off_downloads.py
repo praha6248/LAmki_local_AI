@@ -16,27 +16,37 @@ import cv2
 import numpy as np
 
 
-def _is_clean_off(entry: dict) -> tuple[bool, str]:
-    raw_state = str(entry.get("light_state") or entry.get("lights") or entry.get("status") or "").lower()
+def _parse_md_verdicts(md_path: Path | None) -> dict[str, str]:
+    """Extract ``{local_file: light_state}`` from ``candidate_lights_off_videos.md``."""
+    verdicts: dict[str, str] = {}
+    if md_path is None or not md_path.exists():
+        return verdicts
+    for line in md_path.read_text(encoding="utf-8").splitlines():
+        if not line.startswith("|") or "lo_" not in line:
+            continue
+        cols = [c.strip() for c in line.strip("|").split("|")]
+        if len(cols) >= 11 and cols[-1].startswith("lo_"):
+            verdicts[cols[-1]] = cols[8].replace("*", "").strip()
+    return verdicts
+
+
+def _is_clean_off(entry: dict, md_verdict: str = "") -> tuple[bool, str]:
+    raw_state = str(md_verdict or entry.get("light_state") or entry.get("lights") or "").lower()
     notes = " ".join(str(entry.get(k, "")) for k in ("visible", "notes", "note", "title", "description")).lower()
     if "ai-generated" in raw_state or "ai-generated" in notes or "synthetic" in notes:
         return False, "ai_generated"
-    if "uncertain" in raw_state or "tiny" in raw_state or "?" in raw_state:
-        return False, "uncertain_or_tiny"
-    if raw_state.startswith("on") or "flashing" in raw_state or "lights_on" in raw_state:
-        return False, "lights_on"
+    if "uncertain" in raw_state or "tiny" in raw_state or "?" in raw_state or "verify" in raw_state:
+        return False, "uncertain_or_verify"
+    if raw_state.startswith("on") or "flashing" in raw_state or "steady" in raw_state:
+        return False, "lights_on_or_steady"
     if raw_state in ("off", "inactive", "lights_off") or raw_state.startswith("off"):
-        return True, "manifest_off"
-    # Entries in manifest.json / manifest_wiki.json may use boolean or verdict fields
-    if entry.get("lights_off") is True or str(entry.get("verdict", "")).lower() in ("keep", "off", "usable"):
-        return True, "verdict_off"
-    if raw_state == "":
-        return True, "unflagged_candidate"
-    return False, f"filtered:{raw_state[:24]}"
+        return True, "verified_off"
+    return False, f"unverified:{raw_state[:24] or 'unchecked'}"
 
 
-def audit_downloads(root: Path, sheet_path: Path | None = None) -> dict:
+def audit_downloads(root: Path, sheet_path: Path | None = None, md_report: Path | None = None) -> dict:
     """Verify downloaded clips in ``root`` and write ``verified_real_lights_off.json``."""
+    md_verdicts = _parse_md_verdicts(md_report)
     entries: dict[str, dict] = {}
     for mname in ("manifest.json", "manifest_wiki.json", "manifest_parent_downloads.json"):
         mp = root / mname
@@ -56,7 +66,7 @@ def audit_downloads(root: Path, sheet_path: Path | None = None) -> dict:
         if not vp.exists():
             rejected.append({"file": fn, "reason": "missing_file", "manifest": meta["_manifest"]})
             continue
-        ok_flag, why = _is_clean_off(meta)
+        ok_flag, why = _is_clean_off(meta, md_verdicts.get(fn, ""))
         if not ok_flag:
             rejected.append({"file": fn, "reason": why, "manifest": meta["_manifest"]})
             continue
@@ -108,9 +118,10 @@ def main() -> None:
     """CLI entry point."""
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--root", type=Path, default=Path("../dataset_pobrane/lights_off"))
+    ap.add_argument("--md-report", type=Path, default=None)
     ap.add_argument("--sheet", type=Path, default=None)
     args = ap.parse_args()
-    res = audit_downloads(args.root, args.sheet)
+    res = audit_downloads(args.root, args.sheet, args.md_report)
     print(f"accepted={res['accepted_count']} rejected={res['rejected_count']}")
 
 

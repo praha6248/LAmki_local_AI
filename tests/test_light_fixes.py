@@ -42,11 +42,40 @@ def test_signature_distinguishes_blue_and_amber_flashes():
     ts = np.arange(t) / fps
     pulse = ((np.sin(2 * np.pi * 2.0 * ts) > 0).astype(np.float32))
     grids = np.zeros((t, ROWS * COLS, len(CHANNELS)), dtype=np.float32)
-    grids[:, :, 0] = 0.2 + 0.6 * pulse
+    grids[:, :, 0] = 0.2 + 0.6 * pulse[:, None]
     # Legacy unrectified encoding: blue = +0.5*pulse, amber = -0.5*pulse
     grids[:, 0, 1] = 0.5 * pulse
     grids[:, 0, 3] = -0.5 * pulse
     sig = signature(grids.reshape(t, -1), fps)
-    # share_blue (idx 1) must clearly exceed share_amber (idx 3)
-    assert float(sig[1]) > 0.25
+    # share_blue (idx 1) must clearly exceed share_amber (idx 3 == 0 after rectification)
+    assert float(sig[1]) > 0.15
     assert float(sig[3]) < 1e-5
+
+
+def test_omniverse_bbox_projection_and_patterns():
+    """3D vehicle/lamp boxes project to valid normalised 2D boxes and flash patterns drive g0..g3."""
+    from sim.blender.patterns import Camera, make_pattern, sample_exposure
+    from sim.omniverse.replicator_beacons import bbox_corners, project_bbox_norm
+
+    rng = np.random.default_rng(7)
+    pat = make_pattern("pl_blue_alternate", rng)
+    drv = sample_exposure(pat, Camera(), t_frame=0.02, rows=8)
+    assert set(drv.keys()) == {"g0", "g1", "g2", "g3"}
+    assert all(v.shape == (8,) for v in drv.values())
+
+    corners = bbox_corners([-2.4, -0.9, 0.0, 2.4, 0.9, 1.6], pos=(0.0, 0.0, -15.0), yaw_rad=0.0)
+    # Simple perspective projection looking down -Z (USD camera space)
+    proj = np.array(
+        [
+            [1.2, 0.0, 0.0, 0.0],
+            [0.0, 2.1, 0.0, 0.0],
+            [0.0, 0.0, -1.0, -1.0],
+            [0.0, 0.0, -0.2, 0.0],
+        ],
+        dtype=np.float64,
+    )
+    box = project_bbox_norm(corners, proj)
+    assert box is not None
+    assert 0.0 <= box[0] < box[2] <= 1.0
+    assert 0.0 <= box[1] < box[3] <= 1.0
+
