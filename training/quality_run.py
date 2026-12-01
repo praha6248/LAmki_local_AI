@@ -8,7 +8,7 @@ Intended to run as the systemd user service ``lamki-quality`` (see
    light negatives of the emergency tracks (``training/build_sequences.py``);
 2. train a TCN with the E4 recipe (frozen-window negatives + hard negatives);
 3. export the candidate to OpenVINO as ``models/temporal_tcn_lab_candidate.xml``;
-4. record the current preset (``TUNED_A``) and the candidate on the valid clips
+4. record the current preset (``EdgeConfig``) and the candidate on the valid clips
    and tune threshold / hysteresis for both (inactive clips count as false alarms);
 5. evaluate both tuned configurations once on test;
 6. write ``reports/runs/<timestamp>/summary.md`` and ``result.json``.
@@ -31,7 +31,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from ev_pipeline.variants import tuned_config
+from ev_pipeline.variants import EdgeConfig
 
 log = logging.getLogger("quality_run")
 REPO = Path(__file__).resolve().parents[1]
@@ -108,7 +108,7 @@ def main() -> None:
         shutil.copy(args.labels, out / "labels_used.csv")
     data = str(args.data)
     models = REPO / "models"
-    baseline = tuned_config("A", "tcn", models_dir=models)
+    baseline = EdgeConfig(models_dir=models)
     detector = baseline.detector_model
     candidate = "tcn_lab_smoke" if args.smoke else "tcn_lab_candidate"
 
@@ -119,7 +119,7 @@ def main() -> None:
              "--out", str(seq), "--window", "16", "--intersection-keep", "1.0", "--stills", "--still-light-neg"], logfile)
         run([PY, "-m", "training.train_temporal", "--seq", str(seq), "--out", str(work), "--models", "tcn",
              "--epochs", str(args.epochs), "--patience", "12", "--emb-drop", "0.5", "--wd", "0.05", "--still-light-ignore",
-             "--freeze-neg", "0.3", "--hard-neg-model", "models/temporal_tcn.pt", "--tag", "_lab"], logfile)
+             "--freeze-neg", "0.3", "--hard-neg-model", f"models/temporal_{baseline.temporal}.pt", "--tag", "_lab"], logfile)
         shutil.copy(work / "temporal_tcn_lab.pt", models / f"temporal_{candidate}.pt")
         run([PY, "-c", "from pathlib import Path; from training.export_openvino import export_temporal; "
              f"export_temporal(Path('models'), ('{candidate}',))"], logfile)
@@ -139,7 +139,7 @@ def main() -> None:
 
     winner = max(tuned, key=lambda n: tuned[n][1]["objective"])
     specs = [custom_spec(n, candidates[n], detector, tuned[n][0]) for n in tuned]
-    run([PY, "-m", "training.evaluate_e2e", "--data", data, "--variants", "none", "--custom", *specs,
+    run([PY, "-m", "training.evaluate_e2e", "--data", data, "--custom", *specs,
          "--out", str(out / "e2e_test.json"), *smoke_e2e], logfile)
     test = json.loads((out / "e2e_test.json").read_text())
 
@@ -160,7 +160,7 @@ def main() -> None:
         "| Config | Temporal | Valid recall | Valid neg. FA clips | Valid lights-off FA | Test recall | "
         "Test neg. FA clips | Test lights-off FA | Test FA/min | Test time to alarm [s] |\n|---|---|---|---|---|---|---|---|---|---|\n"
         + "\n".join(rows) + "\n\nParameters: " + json.dumps({n: tuned[n][0] for n in tuned}) + "\n\n"
-        "Nothing was changed in the pipeline defaults (`TUNED_A` in `ev_pipeline/variants.py`).\n")
+        "Nothing was changed in the pipeline defaults (`EdgeConfig` in `ev_pipeline/variants.py`).\n")
     log.info("finished, summary in %s", out / "summary.md")
 
 

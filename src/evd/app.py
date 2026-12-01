@@ -3,12 +3,12 @@
     python -m src.evd.app                    # start on the "new analysis" screen
     python -m src.evd.app path/to/video.mp4  # analyse this video right away
 
-The detection method is fixed (no switch in the UI): ``EVD_METHOD`` environment
-variable or ``--method`` (default ``DEFAULT_METHOD``).
+The desktop app runs variant A with tcn_lab.
 Shortcuts: Ctrl+O open video · Space play/pause (results) · Esc cancel analysis.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import sys
@@ -28,18 +28,14 @@ import cv2  # noqa: E402
 if _qt_plugin_env is None:
     os.environ.pop("QT_QPA_PLATFORM_PLUGIN_PATH", None)
 
-from . import devices  # noqa: E402
-from .config import Config  # noqa: E402
-from .main import ROOT, Pipeline  # noqa: E402
 from .report import (ALARM_LABELS, LIGHT_ACTIVE, LIGHT_INACTIVE, LIGHT_UNKNOWN, SHORT_NAMES, TYPE_NAMES,  # noqa: E402
                      AnalysisLog)
 
-try:  # detectors of the ev_pipeline package; without it the evd rules are used
-    from ev_pipeline.gui_backend import GuiPipeline  # noqa: E402
-except ImportError:  # pragma: no cover
-    GuiPipeline = None
+from ev_pipeline.gui_backend import GuiPipeline  # noqa: E402
+from ev_pipeline.ov_runtime import core  # noqa: E402
 
-DEFAULT_METHOD = "A: CNN + TCN"
+ROOT = Path(__file__).resolve().parents[2]
+MODEL_NAME = "A: tcn_lab"
 VIDEO_EXT = {".mp4", ".avi", ".mov", ".mkv", ".webm", ".m4v"}
 DATASET = Path("/app/dataset") if Path("/app/dataset").exists() else ROOT.parent / "dataset_ujednolicony"
 SAMPLES = [ROOT / "test_videos" / "sample.mp4", DATASET / "wideo/dlugie/test/straz_pozarna/US/ev_003.mp4"]
@@ -228,11 +224,6 @@ def repolish(w: QWidget) -> None:
     w.style().polish(w)
 
 
-def method_short(method: str) -> str:
-    """Human-readable method name without the variant letter."""
-    return method.split(":", 1)[1].strip() if ":" in method else method
-
-
 # ---------------------------------------------------------------- processing thread
 class Worker(QObject):
     """Runs the pipeline on a background thread and reports per-frame states."""
@@ -242,10 +233,9 @@ class Worker(QObject):
     finished = Signal(dict)
     failed = Signal(str)
 
-    def __init__(self, method: str):
-        """Create a worker for one fixed method."""
+    def __init__(self):
+        """Create the analysis worker."""
         super().__init__()
-        self.method = method
         self.pipeline = None
         self.key = None
         self.stop_flag = False
@@ -256,17 +246,11 @@ class Worker(QObject):
             key = (opts["det_device"], opts["app_device"], int(opts["detect_every_n"]))
             if self.pipeline is None or key != self.key:
                 self.status.emit("loading", "Ładowanie modeli OpenVINO…")
-                if self.method.startswith("K") or GuiPipeline is None:
-                    cfg = Config()
-                    cfg.detector_device, cfg.appearance_device = key[0], key[1]
-                    self.pipeline = Pipeline(cfg)
-                else:
-                    self.pipeline = GuiPipeline(self.method, ROOT / "models", key[0], key[1], key[2])
+                self.pipeline = GuiPipeline(ROOT / "models", key[0], key[1], key[2])
                 self.key = key
-            self.pipeline.cfg.detect_every_n, self.pipeline.cfg.debug = key[2], True
             self.status.emit("running", self.pipeline.info)
             stats = self.pipeline.process(path, ROOT / "output" / "app", write_video=bool(opts["write_video"]),
-                                          realtime=False, hook=self._hook, verbose=False)
+                                          realtime=False, hook=self._hook)
             stats["interrupted"] = self.stop_flag
             self.finished.emit(stats)
         except Exception as e:  # noqa: BLE001
@@ -523,8 +507,7 @@ class VideoCanvas(QWidget):
             p.setBrush(Qt.NoBrush)
             p.setPen(QPen(QColor(color), 2))
             p.drawRoundedRect(r, 4, 4)
-            name = (TYPE_NAMES.get(o["type"], "Pojazd uprzywilejowany")
-                    if o.get("emergency", True) else "Światła ostrzegawcze")
+            name = TYPE_NAMES.get(o["type"], "Pojazd uprzywilejowany")
             text = f"{name}  ·  {o['ep'] * 100:.0f}%" if o["type"] else name
             ly = r.top() - 34 if r.top() > 40 else r.bottom() + 6
             _pill(p, r.left(), ly, text, color if o["active"] else "#263246",
@@ -774,14 +757,13 @@ class MainWindow(QMainWindow):
 
     start_job = Signal(str, dict)
 
-    def __init__(self, method: str = DEFAULT_METHOD):
+    def __init__(self):
         """Build the window and start the worker thread."""
         super().__init__()
-        self.method = method
         self.setWindowTitle("RESCUE LENS — detekcja pojazdów uprzywilejowanych")
         self.setAcceptDrops(True)
         self.resize(1440, 1000)
-        self.devs = devices.available()
+        self.devs = list(core().available_devices)
         default_dev = "GPU" if any(d.startswith("GPU") for d in self.devs) else "CPU"
         self.opts = {"det_device": default_dev, "app_device": default_dev, "detect_every_n": 1, "write_video": True}
         self.history: list[AnalysisLog] = []
@@ -793,7 +775,7 @@ class MainWindow(QMainWindow):
         self.theme = "dark"
 
         self.thread = QThread(self)
-        self.worker = Worker(method)
+        self.worker = Worker()
         self.worker.moveToThread(self.thread)
         self.start_job.connect(self.worker.run)
         self.worker.state.connect(self.on_state)
@@ -882,7 +864,7 @@ class MainWindow(QMainWindow):
         dev = "/".join(d for d in ("NPU", "GPU", "CPU") if any(a.startswith(d) for a in self.devs)) or "CPU"
         cl.addWidget(label("Detekcja obrazu · OpenVINO", "small"))
         cl.itemAt(cl.count() - 1).widget().setToolTip(f"Dostępne urządzenia: {dev}")
-        cl.addWidget(label(f"Metoda: {method_short(self.method)}", "small"))
+        cl.addWidget(label(f"Metoda: {MODEL_NAME}", "small"))
         wrap = QHBoxLayout()
         wrap.setContentsMargins(4, 0, 4, 0)
         wrap.addWidget(card)
@@ -1623,7 +1605,7 @@ class MainWindow(QMainWindow):
             "2. Analiza: wykrywamy pojazdy, rozpoznajemy typ i oceniamy miganie świateł (Esc przerywa).\n"
             "3. Wyniki: odtwarzacz z ramkami pojazdów i świateł, oś czasu i lista wykryć. Kliknij wykrycie lub "
             "oś czasu, aby przejść do danego momentu; Spacja wstrzymuje odtwarzanie.\n\n"
-            f"Metoda: {method_short(self.method)}. Wyniki zapisujemy w output/app (wideo z adnotacjami, JSONL, "
+            f"Metoda: {MODEL_NAME}. Wyniki zapisujemy w output/app (wideo z adnotacjami, JSONL, "
             "raport JSON).")
 
     def _settings(self) -> None:
@@ -1668,7 +1650,7 @@ class MainWindow(QMainWindow):
             return
         self._pending = None
         self.worker.stop_flag = False
-        self.log = AnalysisLog(p, self.method)
+        self.log = AnalysisLog(p, MODEL_NAME)
         self.log.outputs["status"] = "running"
         self.history.append(self.log)
         self._refresh_recent()
@@ -1789,22 +1771,18 @@ class MainWindow(QMainWindow):
 
 def main() -> int:
     """Start the desktop app."""
-    app = QApplication(sys.argv)
+    parser = argparse.ArgumentParser(description="Uruchom RESCUE LENS z modelem tcn_lab.")
+    parser.add_argument("video", nargs="?", help="nagranie do analizy")
+    args = parser.parse_args()
+    app = QApplication([sys.argv[0]])
     app.setApplicationName("RESCUE LENS")
     font = QFont("Inter")
     font.setPixelSize(13)
     app.setFont(font)
-    argv = sys.argv[1:]
-    method = os.environ.get("EVD_METHOD", DEFAULT_METHOD)
-    if "--method" in argv:
-        i = argv.index("--method")
-        method = argv[i + 1]
-        del argv[i:i + 2]
-    w = MainWindow(method)
+    w = MainWindow()
     w.show()
-    args = [a for a in argv if not a.startswith("-")]
-    if args:
-        QTimer.singleShot(300, lambda: w.start(args[0]))
+    if args.video:
+        QTimer.singleShot(300, lambda: w.start(args.video))
     return app.exec()
 
 

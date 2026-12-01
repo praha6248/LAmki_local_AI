@@ -1,61 +1,29 @@
-"""Run any detector (A-TCN, A-GRU, B, K) behind the ``src.evd`` desktop GUI.
-
-The GUI of branch ``test`` (``src/evd/app.py``) drives a pipeline object with
-``process(video, ..., hook=...)`` and reads a per-frame ``state`` dict. This
-module provides :class:`GuiPipeline`, which offers the same interface on top
-of the common ``start_video`` / ``detect`` detector API, so the GUI can switch
-between all methods.
-"""
+"""Run variant A in the desktop app and stream annotated frames and alarm states."""
 
 from __future__ import annotations
 
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
 from .annotate import annotate_frame
 from .detection import FrameResult
 from .fps import FpsMeter
 from .metadata import JsonMetadataWriter
+from .variants import EdgeConfig, EmbeddingTemporalDetector
 from .video_io import VideoSink, VideoSource
 
-METHODS = ("K: rules (evd)", "A: CNN + TCN", "A: CNN + GRU", "B: photometric cascade", "B: cascade + fusion")
-
-
-def build_method(method: str, models_dir: Path, det_device: str, app_device: str, detect_every: int):
-    """Create the detector behind a GUI method name."""
-    from .variants import build_detector, tuned_config
-
-    if method.startswith("K"):
-        from .evd_adapter import EvdDetector
-
-        return EvdDetector(det_device, app_device, detect_every)
-    variant = "A" if method.startswith("A") else ("B-fusion" if "fusion" in method else "B")
-    cfg = tuned_config(
-        variant,
-        "gru" if "GRU" in method else "tcn",
-        models_dir=models_dir,
-        detector_device=f"{det_device},CPU",
-        embed_device=f"{app_device},CPU",
-        detect_every=detect_every if variant == "A" else max(detect_every, 3),
-    )
-    return build_detector(variant, cfg)
-
-
 class GuiPipeline:
-    """``src.evd.main.Pipeline``-compatible wrapper around a common detector."""
+    """Process video with the same tcn_lab configuration as the CLI."""
 
-    def __init__(self, method: str, models_dir: Path, det_device: str = "CPU", app_device: str = "CPU", detect_every: int = 1) -> None:
-        """Load the models of the selected method."""
-        self.method = method
-        self.detector = build_method(method, models_dir, det_device, app_device, detect_every)
-        # Attributes read by the GUI session log.
-        self.cfg = SimpleNamespace(detector_model=method, detect_every_n=detect_every, appearance_device=app_device, debug=False)
-        self.classifier = SimpleNamespace(backend=method.split(":")[0])
-        self.info = f"YOLO:{det_device}  method:{method}"
+    def __init__(self, models_dir: Path, det_device: str = "CPU", app_device: str = "CPU", detect_every: int = 1) -> None:
+        self.detector = EmbeddingTemporalDetector(EdgeConfig(
+            models_dir=models_dir, detector_device=f"{det_device},CPU",
+            embed_device=f"{app_device},CPU", detect_every=detect_every,
+        ))
+        self.info = f"YOLO:{self.detector.yolo.device}  model:tcn_lab"
 
     def process(self, video, out_dir=None, write_video: bool = True, realtime: bool = False, json_path: str | None = "",
-                video_path=None, max_frames: int | None = None, prefetch: int = 8, verbose: bool = True, hook=None) -> dict:
+                video_path=None, max_frames: int | None = None, prefetch: int = 8, hook=None) -> dict:
         """Run the detector on one video, write outputs and call ``hook(frame, state)`` per frame."""
         video = Path(video)
         out_dir = Path(out_dir or "output")
@@ -79,21 +47,27 @@ class GuiPipeline:
                         break
                     vehicles = self.detector.detect(frame)
                     ts = index * 1000.0 / info.fps
-                    emergency, lights = getattr(self.detector, "independent_alerts", (None, None))
+                    emergency, lights = self.detector.independent_alerts
                     result = FrameResult(index, ts, vehicles, meter.current,
                                          emergency_vehicle_detected=emergency, warning_lights_detected=lights)
                     alerts.append(result.emergency_active)
                     if metadata is not None:
                         metadata.write(result)
                     t_draw = time.perf_counter()
-                    annotate_frame(frame, result, meter.current, meter.average)
+                    threshold = self.detector.cfg.emergency_threshold
+                    visible_tracks = {
+                        tid for tid, track in self.detector.track_debug.items()
+                        if track["emergency_vehicle_detected"] and track["emergency_prob"] >= threshold
+                    }
+                    boxes = [d for d in vehicles if d.track_id in visible_tracks]
+                    annotate_frame(frame, result, meter.current, meter.average, boxes=boxes)
                     draw = time.perf_counter() - t_draw
                     if sink is not None:
                         sink.write(frame)
                     elapsed = time.perf_counter() - started
                     meter.update(elapsed)
                     if hook is not None:
-                        state = self._state(index, ts, info, result, meter, alerts, draw, elapsed)
+                        state = self._state(index, ts, info, result, meter, alerts, draw, elapsed, visible_tracks)
                         if not hook(frame, state):
                             interrupted = True
                             break
@@ -114,7 +88,7 @@ class GuiPipeline:
             "video": str(video_path) if write_video else None, "json": json_path, "interrupted": interrupted,
         }
 
-    def _state(self, index, ts, info, result, meter, alerts, draw, elapsed) -> dict:
+    def _state(self, index, ts, info, result, meter, alerts, draw, elapsed, visible_tracks) -> dict:
         """Per-frame state in the format expected by ``src/evd/app.py``."""
         dbg = getattr(self.detector, "track_debug", {})
         tracks = []
@@ -130,6 +104,7 @@ class GuiPipeline:
                 "light_prob": round(float(d.get("light_prob", d["score"])), 3),
                 "emergency_vehicle_detected": d.get("emergency_vehicle_detected"),
                 "warning_lights_detected": d.get("warning_lights_detected"),
+                "show_vehicle_box": tid in visible_tracks,
             })
         cand = sorted(tracks, key=lambda x: (x["active"], x["score"]), reverse=True)
         top = cand[0] if cand else None

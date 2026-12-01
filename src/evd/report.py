@@ -137,7 +137,6 @@ class AnalysisLog:
                 agg.votes[vt] += max(ep, 1e-3)
             emergency_alarm = tr.get("emergency_vehicle_detected")
             lights_alarm = tr.get("warning_lights_detected")
-            vehicle = emergency_alarm if emergency_alarm is not None else tr["active"] or ep >= EMERGENCY_MIN_PROB
             lights = lights_alarm if lights_alarm is not None else tr["active"]
             if emergency_alarm is not None:
                 agg.independent = True
@@ -145,21 +144,14 @@ class AnalysisLog:
             if lights:
                 agg.n_active += 1
                 agg.lp_active_sum += lp
-            if vehicle or lights:
-                objs.append({"id": tr["id"], "box": list(tr["box"]), "type": vt if vehicle else None, "ep": ep, "lp": lp,
-                             "emergency": bool(vehicle), "active": bool(lights), "bar": None})
+            if tr.get("show_vehicle_box", emergency_alarm is True):
+                objs.append({"id": tr["id"], "box": list(tr["box"]), "type": vt, "ep": ep, "lp": lp,
+                             "active": bool(lights), "bar": None})
         for rec in st.get("active", []):
             bar = rec.get("lightbar_box_2d")
             best = max(objs, key=lambda o: _iou(o["box"], rec["box_2d"]), default=None)
             if best is not None and _iou(best["box"], rec["box_2d"]) > 0.3:
                 best["bar"] = bar
-                if not self.alarms:
-                    best["active"] = True
-                    best["conf"] = float(rec.get("confidence", best["lp"]))
-            elif not self.alarms:
-                objs.append({"id": None, "box": list(rec["box_2d"]), "type": None, "ep": 1.0,
-                             "lp": float(rec.get("confidence", 1.0)), "active": True, "bar": bar,
-                             "conf": float(rec.get("confidence", 1.0))})
         while len(self.frames) <= idx:
             self.frames.append([])
         self.frames[idx] = objs

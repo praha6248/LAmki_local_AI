@@ -9,8 +9,7 @@ services:
     image: lamki-evd
     volumes:
       - ./src:/app/src                            # code mounted live: no rebuild needed after code changes
-      - ./scripts:/app/scripts
-      - ./ev_pipeline:/app/ev_pipeline              # variants A and B for the GUI method switch
+      - ./ev_pipeline:/app/ev_pipeline              # variant A
       - ./models:/app/models
       - ./test_videos:/app/test_videos
       - ./output:/app/output
@@ -18,6 +17,3 @@ services:
       - ../dataset_ujednolicony:/app/dataset:ro   # team dataset next to the repo folder (read-only)
       - hf-cache:/root/.cache                     # downloaded weights (Hugging Face / Ultralytics)
     working_dir: /app
-
-volumes:
-  hf-cache:

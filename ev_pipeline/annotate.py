@@ -127,8 +127,9 @@ def draw_hud(frame: np.ndarray, result: FrameResult, current_fps: float, average
         draw_label(frame, f"{name}: {state}", (0, panel_h + i * (line_height + pad)), color, scale, thickness)
 
 
-def annotate_frame(frame: np.ndarray, result: FrameResult, current_fps: float, average_fps: float) -> np.ndarray:
+def annotate_frame(frame: np.ndarray, result: FrameResult, current_fps: float, average_fps: float,
+                   *, boxes: list[Detection] | None = None) -> np.ndarray:
     """Draw detections and the overlay onto the frame in place and return it."""
-    draw_detections(frame, result.vehicles)
+    draw_detections(frame, result.vehicles if boxes is None else boxes)
     draw_hud(frame, result, current_fps, average_fps)
     return frame

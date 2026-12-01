@@ -1,4 +1,4 @@
-"""Train and compare temporal decision models (TCN vs. GRU, both with attention).
+"""Train the temporal TCN used by variant A.
 
 Input windows come from :mod:`training.build_sequences`. The loss is the
 sum of the vehicle-type cross-entropy and the light-state BCE; labels equal
@@ -156,8 +156,7 @@ def augment(x: torch.Tensor, m: torch.Tensor, emb_drop: float = 0.0) -> tuple[to
 def train_one(kind: str, train: dict, valid: dict, args: argparse.Namespace, device: torch.device) -> tuple[torch.nn.Module, list]:
     """Train one temporal model and return the best EMA model and the history."""
     torch.manual_seed(args.seed)
-    width = {"tcn": {"width": args.width}, "gru": {"hidden": args.width // 2}}[kind]
-    model = build_temporal(kind, **width).to(device)
+    model = build_temporal(kind, width=args.width).to(device)
     x = train["x"].astype(np.float32)
     m = train["m"]
     flat = x[m > 0]
@@ -268,13 +267,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seq", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--models", nargs="+", default=["tcn", "gru"])
+    parser.add_argument("--models", nargs="+", choices=["tcn"], default=["tcn"])
     parser.add_argument("--epochs", type=int, default=60)
     parser.add_argument("--batch", type=int, default=512)
     parser.add_argument("--lr", type=float, default=2e-3)
     parser.add_argument("--w-light", type=float, default=1.0)
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--width", type=int, default=128, help="TCN channels; the GRU uses width/2 hidden units")
+    parser.add_argument("--width", type=int, default=128, help="TCN channels")
     parser.add_argument("--wd", type=float, default=1e-2)
     parser.add_argument("--emb-drop", type=float, default=0.0, help="per-window dropout of embedding dimensions")
     parser.add_argument("--scheduler", default="cosine", choices=["cosine", "plateau"], help="cosine annealing or ReduceLROnPlateau on the validation score")

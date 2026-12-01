@@ -29,7 +29,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 ENV QT_X11_NO_MITSHM=1
 
 COPY src ./src
-COPY scripts ./scripts
+COPY ev_pipeline ./ev_pipeline
 
 # models, videos and outputs are mounted as volumes (docker-compose.yml)
 CMD ["python3", "-m", "src.evd.app"]

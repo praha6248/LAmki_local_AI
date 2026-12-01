@@ -1,21 +1,7 @@
-"""End-to-end detectors implementing both architectures on OpenVINO.
-
-* :class:`EmbeddingTemporalDetector` (variant A): YOLO11n -> ByteTrack ->
-  [path A: ResNet18-D/CBAM embedding | path B: adaptive flash features] run in
-  parallel -> 16-frame buffer -> TCN or GRU with temporal attention -> type +
-  light heads.
-* :class:`CascadeDetector` (variant B): YOLO11n every N-th frame -> ByteTrack
-  with box extrapolation -> rolling-median photometry every frame -> T1/T2/T3
-  cascade -> logistic regression (+ capped DINOv2-S prior) -> hysteresis.
-
-Both return :class:`~ev_pipeline.detection.Detection` objects only for
-emergency vehicles with active lights, each with a vehicle box and a separate
-light-bar box.
-"""
+"""Variant A: vehicle tracking, visual and flash features, and a two-head TCN."""
 
 from __future__ import annotations
 
-import json
 import logging
 import time
 from collections import deque
@@ -26,7 +12,6 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .cascade import CascadeDecider, HysteresisConfig, LogisticModel
 from .detection import Detection, clip_box
 from .edge import WINDOW
 from .flash import FlashAnalyzer
@@ -93,7 +78,7 @@ def hull_box(grid: np.ndarray, rect: tuple[int, int, int, int]) -> tuple[int, in
 
 @dataclass
 class EdgeConfig:
-    """Paths and runtime options shared by both variants."""
+    """Model paths, runtime options, and tuned alarm thresholds for tcn_lab."""
 
     models_dir: Path = Path("models")
     detector_device: str = "GPU,CPU"
@@ -101,66 +86,23 @@ class EdgeConfig:
     temporal_device: str = "CPU"
     detect_every: int = 1
     det_conf: float = 0.2
-    threshold: float = 0.5
-    attack: int = 2
-    release: int = 5
-    temporal: str = "tcn"
+    threshold: float = 0.45
+    attack: int = 1
+    release: int = 12
+    temporal: str = "tcn_lab"
     sample_fps: float = 15.0
     embed_batch: int = 8
     max_tracks: int = 16
     min_box: int = 16
     lamp_every: int = 3
     lamp_conf: float = 0.25
-    detector_model: str = "yolo11n_int8_openvino_model/yolo11n.xml"
-    min_updates: int = 1   # temporal decisions a track needs before it may raise an alarm
+    detector_model: str = "yolo11n_vehicle_ft_int8_openvino_model/yolo11n_vehicle_ft.xml"
+    min_updates: int = 4   # temporal decisions a track needs before it may raise an alarm
     min_samples: int | None = None  # defaults to half of the exported temporal window
-    emergency_threshold: float = 0.5
-    warning_lights_threshold: float = 0.5
+    emergency_threshold: float = 0.85
+    warning_lights_threshold: float = 0.55
 
 
-
-# Variant A settings selected on valid and evaluated on test. The original TCN
-# settings were used for reports/e2e_quality.json, and tcn_lab for run 20261201_1628.
-_VEHICLE_DETECTOR = "yolo11n_vehicle_ft_int8_openvino_model/yolo11n_vehicle_ft.xml"
-
-TUNED_A = {
-    "tcn": {
-        "detector_model": _VEHICLE_DETECTOR,
-        "threshold": 0.90,
-        "attack": 4,
-        "release": 8,
-        "min_updates": 6,
-    },
-    "tcn_lab": {
-        "detector_model": _VEHICLE_DETECTOR,
-        "threshold": 0.45,
-        "emergency_threshold": 0.85,
-        "warning_lights_threshold": 0.55,
-        "attack": 1,
-        "release": 12,
-        "min_updates": 4,
-    },
-}
-
-
-def tuned_config(variant: str, temporal: str, **kwargs) -> EdgeConfig:
-    """``EdgeConfig`` with the tuned preset of variant A applied (explicit ``kwargs`` win).
-
-    Variant A's TCN uses the labelled model when its OpenVINO files and tuned
-    vehicle detector are available. Older model directories keep the original TCN.
-    """
-    cfg = EdgeConfig(temporal=temporal, **kwargs)
-    if variant == "A" and temporal == "tcn":
-        lab = cfg.models_dir / "temporal_tcn_lab"
-        detector = cfg.models_dir / _VEHICLE_DETECTOR
-        if detector.is_file() and all(lab.with_suffix(ext).is_file() for ext in (".xml", ".bin")):
-            cfg.temporal = "tcn_lab"
-    preset = TUNED_A.get(cfg.temporal) if variant == "A" else None
-    if preset and (cfg.models_dir / preset["detector_model"]).exists():
-        for key, value in preset.items():
-            if key not in kwargs:
-                setattr(cfg, key, value)
-    return cfg
 
 @dataclass
 class _AlarmState:
@@ -275,7 +217,7 @@ class _BaseEdgeDetector:
 
 
 class EmbeddingTemporalDetector(_BaseEdgeDetector):
-    """Variant A: CNN embedding + flash features + temporal TCN/GRU with attention."""
+    """Variant A: CNN embedding + flash features + temporal TCN with attention."""
 
     name = "A"
 
@@ -431,102 +373,3 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
                 )
             )
         return out
-
-
-class CascadeDetector(_BaseEdgeDetector):
-    """Variant B: photometric cascade + logistic regression + hysteresis."""
-
-    name = "B"
-
-    def __init__(self, cfg: EdgeConfig, use_prior: bool = True, fusion: bool = False, app_every: int = 10, hysteresis: HysteresisConfig | None = None) -> None:
-        """Load the calibrated logistic models and, optionally, DINOv2-S."""
-        super().__init__(cfg)
-        params = json.loads((cfg.models_dir / "cascade_model.json").read_text())
-        self.pca_mean = np.asarray(params["pca"]["mean"], np.float32)
-        self.pca_comp = np.asarray(params["pca"]["components"], np.float32)
-        self.models = {k: LogisticModel.from_dict(params[k]) for k in ("light", "prior", "fusion")}
-        self.use_prior, self.fusion, self.app_every = use_prior or fusion, fusion, app_every
-        self.hyst = hysteresis or HysteresisConfig(on_threshold=cfg.threshold)
-        self.dino = None
-        if self.use_prior:
-            self.dino, self.dino_device = compile_with_fallback(cfg.models_dir / "dinov2_small.xml", cfg.embed_device)
-            self.dino_req = self.dino.create_infer_request()
-        self._new_decider()
-
-    def _new_decider(self) -> None:
-        """Create a fresh per-video decision state."""
-        self.decider = CascadeDecider(
-            self.models["light"],
-            self.models["prior"] if self.use_prior and not self.fusion else None,
-            self.hyst,
-            fusion_model=self.models["fusion"] if self.fusion else None,
-        )
-
-    def start_video(self, fps: float) -> None:
-        """Reset tracker and decision state."""
-        super().start_video(fps)
-        self._new_decider()
-
-    def _appearance(self, crops: list[np.ndarray]) -> np.ndarray:
-        """DINOv2-S CLS -> L2 normalisation -> PCA-32."""
-        out = []
-        for crop in crops:
-            self.dino_req.infer({0: letterbox_batch([crop], 224)})
-            v = self.dino_req.get_output_tensor(0).data[0].astype(np.float32)
-            out.append(v / (np.linalg.norm(v) + 1e-6))
-        emb = np.stack(out)
-        return (emb - self.pca_mean) @ self.pca_comp.T
-
-    def detect(self, frame: np.ndarray) -> list[Detection]:
-        """Process one BGR frame and return active emergency vehicles."""
-        index = self.frame_index
-        tracks = self._tracks(frame)
-        size = frame.shape[:2]
-        self.decider.drop({t.track_id for t in tracks})
-        if self.dino is not None:
-            due = [t for t in tracks if (index + t.track_id) % self.app_every == 0 or t.track_id not in self.decider.tracks]
-            if due:
-                rects = [expand_box(t.box, size) for t in due]
-                ta = time.perf_counter()
-                app = self._appearance([frame[r[1] : r[3], r[0] : r[2]] for r in rects])
-                self.timings["type"] = time.perf_counter() - ta
-                for t, a in zip(due, app):
-                    self.decider.set_prior(t.track_id, a)
-        out = []
-        self.track_debug = {}
-        t0 = time.perf_counter()
-        for t in tracks:
-            active, prob, bar = self.decider.update(t.track_id, frame, t.box, self.fps)
-            st = self.decider.tracks[t.track_id]
-            self.track_debug[t.track_id] = {
-                "box": t.box, "det_conf": t.score, "type": "emergency" if active else None, "type_conf": st.prior + 0.5,
-                "score": prob, "level": st.flash_history[-1] if st.flash_history else 0.0, "color": None,
-                "transitions": 0, "flashing": prob >= self.hyst.on_threshold, "alternating": False, "active": active,
-            }
-            if not active:
-                continue
-            bar = self._lamp_box(frame, t) or bar
-            out.append(
-                Detection(
-                    box_2d=clip_box(t.box, size[1], size[0]),
-                    confidence=prob,
-                    lightbar_box_2d=clip_box(bar, size[1], size[0]) if bar else None,
-                    track_id=t.track_id,
-                    flash_trace=tuple(st.flash_history),
-                )
-            )
-        self.timings["flash"] = time.perf_counter() - t0
-        return out
-
-
-def build_detector(variant: str, cfg: EdgeConfig, **kwargs):
-    """Create the detector of the given variant (``A``, ``B``, ``B-fusion`` or ``B-noprior``)."""
-    if variant == "A":
-        return EmbeddingTemporalDetector(cfg)
-    if variant == "B":
-        return CascadeDetector(cfg, use_prior=True, **kwargs)
-    if variant == "B-fusion":
-        return CascadeDetector(cfg, fusion=True, **kwargs)
-    if variant == "B-noprior":
-        return CascadeDetector(cfg, use_prior=False, **kwargs)
-    raise ValueError(f"unknown variant {variant}")

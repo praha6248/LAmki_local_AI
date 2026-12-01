@@ -1,15 +1,4 @@
-"""Temporal decision models over a fixed 16-frame window of one track.
-
-Every frame contributes the visual embedding (path A) concatenated with the
-six flash features (path B). Two encoders are provided so that they can be
-compared on the same data:
-
-* :class:`TemporalTCN` - static dilated 1D CNN (NPU friendly, fixed shapes);
-* :class:`TemporalGRU` - bidirectional GRU baseline.
-
-Both end with masked temporal attention pooling (frames missing from the
-track get zero weight) and two heads: vehicle type and light state.
-"""
+"""Masked temporal convolutional network for vehicle type and warning-light state."""
 
 from __future__ import annotations
 
@@ -111,42 +100,16 @@ class TemporalTCN(_Base):
         return type_logits, light_logit, weights
 
 
-class TemporalGRU(_Base):
-    """Bidirectional GRU with temporal attention and two heads (comparison baseline)."""
-
-    def __init__(self, in_dim: int = FRAME_DIM, hidden: int = 64, num_types: int = len(VEHICLE_TYPES)) -> None:
-        """Build the recurrent encoder."""
-        super().__init__(in_dim)
-        self.proj = nn.Linear(in_dim + 1, hidden * 2)
-        self.gru = nn.GRU(hidden * 2, hidden, batch_first=True, bidirectional=True)
-        self.attention = TemporalAttention(hidden * 2)
-        self.heads = _Heads(hidden * 2, num_types)
-
-    def forward(self, x: torch.Tensor, mask: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Return ``(type_logits, light_logit, attention)`` for ``x`` (B, T, D)."""
-        x = self.normalize(x, mask)
-        h, _ = self.gru(torch.relu(self.proj(torch.cat([x, mask.unsqueeze(-1)], dim=-1))))
-        ctx, weights = self.attention(h, mask)
-        type_logits, light_logit = self.heads(ctx)
-        return type_logits, light_logit, weights
+def build_temporal(kind: str, **kwargs) -> TemporalTCN:
+    """Create the TCN architecture used by tcn_lab and training candidates."""
+    if kind != "tcn":
+        raise ValueError(f"unknown temporal model: {kind}")
+    return TemporalTCN(**kwargs)
 
 
-def build_temporal(kind: str, **kwargs) -> _Base:
-    """Create a temporal model by name (``tcn`` or ``gru``)."""
-    if kind == "tcn":
-        return TemporalTCN(**kwargs)
-    if kind == "gru":
-        return TemporalGRU(**kwargs)
-    raise ValueError(f"unknown temporal model: {kind}")
-
-
-__all__ = ["FRAME_DIM", "WINDOW", "TemporalTCN", "TemporalGRU", "build_temporal"]
-
-
-def from_checkpoint(ckpt: dict) -> _Base:
+def from_checkpoint(ckpt: dict) -> TemporalTCN:
     """Rebuild a temporal model from a training checkpoint (kind, width, weights)."""
     kind, width = ckpt["kind"], ckpt.get("width", 128)
-    kwargs = {"width": width} if kind == "tcn" else {"hidden": width // 2}
-    model = build_temporal(kind, **kwargs)
+    model = build_temporal(kind, width=width)
     model.load_state_dict(ckpt["state_dict"])
     return model.eval()

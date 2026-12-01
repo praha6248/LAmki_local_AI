@@ -20,7 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ev_pipeline.variants import EdgeConfig, build_detector
+from ev_pipeline.variants import EdgeConfig, EmbeddingTemporalDetector
 from ev_pipeline.video_io import VideoSource
 from training.build_sequences import iou
 
@@ -58,7 +58,7 @@ def record(args: argparse.Namespace) -> None:
     """Run the detector and log every temporal update and the track boxes."""
     cfg = EdgeConfig(models_dir=args.models, detector_device="CPU", embed_device="CPU", temporal=args.temporal,
                      detector_model=args.detector_model, threshold=2.0)  # threshold > 1: never active, log only
-    det = build_detector("A", cfg)
+    det = EmbeddingTemporalDetector(cfg)
     out = {}
     for cid, rel, kind in clips_of(args.data, args.split)[: args.max_clips or None]:
         boxes, updates, seen = [], [], {}
@@ -169,8 +169,8 @@ def main() -> None:
     parser.add_argument("stage", choices=["record", "search"])
     parser.add_argument("--data", type=Path, required=True)
     parser.add_argument("--models", type=Path, default=Path("models"))
-    parser.add_argument("--temporal", default="tcn")
-    parser.add_argument("--detector-model", default="yolo11n_int8_openvino_model/yolo11n.xml")
+    parser.add_argument("--temporal", default=EdgeConfig.temporal)
+    parser.add_argument("--detector-model", default=EdgeConfig.detector_model)
     parser.add_argument("--split", default="valid")
     parser.add_argument("--max-frames", type=int, default=600)
     parser.add_argument("--max-clips", type=int, default=0)

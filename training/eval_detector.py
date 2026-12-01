@@ -47,7 +47,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, required=True)
     parser.add_argument("--split", default="valid")
-    parser.add_argument("--configs", nargs="+", required=True, help="weights:imgsz[:classes] e.g. models/yolo11n.pt:640:coco")
+    parser.add_argument("--configs", nargs="+", required=True, help="weights:imgsz[:classes] e.g. models/yolo11n_vehicle_ft.pt:640")
     parser.add_argument("--conf", type=float, default=0.2)
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()

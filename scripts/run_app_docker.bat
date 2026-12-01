@@ -6,14 +6,9 @@ setlocal
 cd /d "%~dp0.."
 set "DC=docker compose -f docker-compose.evd.yml -f docker-compose.wsl.yml -f docker-compose.gui-windows.yml"
 
-docker compose build
+%DC% build
 if errorlevel 1 goto fail
 
-if not exist models\yolo26s_openvino_model (
-  echo [setup] Exporting models to OpenVINO ...
-  %DC% run --rm evd python3 scripts/export_models.py
-  if errorlevel 1 goto fail
-)
 
 if "%~1"=="" (
   %DC% run --rm evd python3 -m src.evd.app

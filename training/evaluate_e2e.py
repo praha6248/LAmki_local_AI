@@ -27,7 +27,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ev_pipeline.variants import EdgeConfig, build_detector
+from ev_pipeline.variants import EdgeConfig, EmbeddingTemporalDetector
 from training.tune_decision import load_light_labels, long_clip_kind
 from ev_pipeline.video_io import VideoSource
 from training.build_sequences import iou
@@ -65,12 +65,10 @@ def clip_metrics(res: dict, min_frames: int) -> dict:
 
 
 def main() -> None:
-    """Parse arguments, run all variants and write the report."""
+    """Evaluate tcn_lab or explicit variant A candidates and write the report."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, required=True)
     parser.add_argument("--models", type=Path, default=Path("models"))
-    parser.add_argument("--variants", nargs="+", default=["A-tcn", "A-gru", "B", "B-fusion", "B-noprior", "K"])
-    parser.add_argument("--thresholds", type=Path, help="evaluate_compare output with tuned thresholds")
     parser.add_argument("--max-frames", type=int, default=600)
     parser.add_argument("--min-alarm-frames", type=int, default=3)
     parser.add_argument("--device", default="CPU")
@@ -83,7 +81,7 @@ def main() -> None:
         name, temporal, det, thr, attack, release, min_updates = spec.split(":")
         custom[name] = {"temporal": temporal, "detector_model": det, "threshold": float(thr),
                         "attack": int(attack), "release": int(release), "min_updates": int(min_updates)}
-    args.variants = [v for v in args.variants if v != "none"] + list(custom)
+    configurations = custom or {EdgeConfig.temporal: {}}
 
     with open(args.data / "wideo/dlugie/manifest.csv", newline="") as fh:
         long_rows = [r for r in csv.DictReader(fh) if r["podzial"] == "test"]
@@ -97,31 +95,10 @@ def main() -> None:
         e = json.loads(line)
         if e["podzial"] == "test":
             boxes[e["id"]].append(e)
-    tuned = json.loads(args.thresholds.read_text()) if args.thresholds else {}
-    name_map = {"A-tcn": "A-TCN", "A-gru": "A-GRU", "B": "B-prior", "B-fusion": "B-fusion", "B-noprior": "B-light", "K": "K"}
-
     report = {}
-    for variant in args.variants:
-        if variant in custom:
-            c = custom[variant]
-            cfg = EdgeConfig(models_dir=args.models, detector_device=args.device, embed_device=args.device, detect_every=1, **c)
-            detector, thr = build_detector("A", cfg), c["threshold"]
-        elif variant == "K":
-            from ev_pipeline.evd_adapter import EvdDetector
-
-            detector, thr = EvdDetector(args.device, args.device), None
-        else:
-            thr = tuned.get(name_map[variant], {}).get("test_tuned", {}).get("threshold", 0.5)
-            base = variant.split("-")[0]
-            cfg = EdgeConfig(
-                models_dir=args.models,
-                detector_device=args.device,
-                embed_device=args.device,
-                detect_every=1 if base == "A" else 3,
-                threshold=thr,
-                temporal=variant.split("-")[1] if base == "A" else "tcn",
-            )
-            detector = build_detector("A" if base == "A" else variant, cfg)
+    for variant, options in configurations.items():
+        cfg = EdgeConfig(models_dir=args.models, detector_device=args.device, embed_device=args.device, **options)
+        detector = EmbeddingTemporalDetector(cfg)
         per_clip, all_times, hits, total = {}, [], 0, 0
         for cid, rel, kind in clips:
             res = run_clip(detector, args.data / rel, args.max_frames)
@@ -146,7 +123,7 @@ def main() -> None:
         neg_minutes = sum(c["duration_s"] for c in neg) / 60.0
         ttal = [c["first_alarm_s"] for c in pos if c["first_alarm_s"] is not None]
         report[variant] = {
-            "threshold": thr,
+            "threshold": cfg.threshold,
             "clip_recall": float(np.mean([c["alarm"] for c in pos])),
             "clip_false_alarm_rate": float(np.mean([c["alarm"] for c in neg])),
             "false_alarm_events_per_min": sum(c["alarm_events"] for c in neg) / max(neg_minutes, 1e-6),
