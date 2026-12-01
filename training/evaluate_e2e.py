@@ -23,6 +23,7 @@ import csv
 import json
 import time
 from collections import defaultdict
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -33,10 +34,54 @@ from ev_pipeline.video_io import VideoSource
 from training.build_sequences import iou
 
 
-def run_clip(detector, path: Path, max_frames: int) -> dict:
+@contextmanager
+def shared_vehicle_detections(detector, path: Path, cache: dict | None):
+    """Reuse raw YOLO vehicle proposals across variants sharing the same detector config.
+
+    Each variant still owns its own ByteTrack tracker and temporal state, and returned
+    arrays are copied so downstream callers cannot mutate cached proposals.
+    """
+    if cache is None:
+        yield
+        return
+    cfg = detector.cfg
+    model = (cfg.models_dir / cfg.detector_model).resolve()
+    bin_path = model.with_suffix(".bin")
+
+    def identity(file: Path):
+        if not file.exists():
+            return None
+        stat = file.stat()
+        return (file.resolve(), stat.st_size, stat.st_mtime_ns)
+
+    key = (
+        identity(path),
+        identity(model),
+        identity(bin_path),
+        cfg.detector_device,
+        cfg.det_conf,
+        cfg.detect_every,
+    )
+    proposals = cache.setdefault(key, {})
+    original = detector.yolo
+
+    def lookup(frame):
+        index = detector.frame_index
+        if index not in proposals:
+            proposals[index] = tuple(x.copy() for x in original(frame))
+        return tuple(x.copy() for x in proposals[index])
+
+    detector.yolo = lookup
+    try:
+        yield
+    finally:
+        detector.yolo = original
+
+
+def run_clip(detector, path: Path, max_frames: int, vehicle_cache: dict | None = None) -> dict:
     """Run a detector over one video and collect per-frame results and timing."""
     frames, times = [], []
-    with VideoSource(path) as src:
+    with shared_vehicle_detections(detector, path, vehicle_cache), VideoSource(path) as src:
         detector.start_video(src.info.fps)
         fps = src.info.fps
         w, h = src.info.width, src.info.height
@@ -96,12 +141,14 @@ def main() -> None:
         if e["podzial"] == "test":
             boxes[e["id"]].append(e)
     report = {}
+    vehicle_cache = {}
     for variant, options in configurations.items():
         cfg = EdgeConfig(models_dir=args.models, detector_device=args.device, embed_device=args.device, **options)
         detector = EmbeddingTemporalDetector(cfg)
         per_clip, all_times, hits, total = {}, [], 0, 0
         for cid, rel, kind in clips:
-            res = run_clip(detector, args.data / rel, args.max_frames)
+            res = run_clip(detector, args.data / rel, args.max_frames,
+                           vehicle_cache if len(configurations) > 1 else None)
             all_times += res["times"][5:]
             cm = clip_metrics(res, args.min_alarm_frames)
             cm["kind"] = kind
@@ -134,6 +181,7 @@ def main() -> None:
             "median_time_to_alarm_s": float(np.median(ttal)) if ttal else None,
             "localisation_recall_iou30": hits / max(total, 1),
             "annotated_boxes": total,
+            "timing_mode": "shared_vehicle_proposals" if len(configurations) > 1 else "end_to_end",
             "pipeline_fps_median": float(1.0 / np.median(all_times)),
             "pipeline_ms_p95": float(np.percentile(all_times, 95) * 1000),
             "clips": per_clip,

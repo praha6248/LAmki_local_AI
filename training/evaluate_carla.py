@@ -83,12 +83,14 @@ def main() -> None:
         rows = [r for r in csv.DictReader(fh) if r["split"] == args.split]
 
     report = {}
+    vehicle_cache = {}
     for variant, options in configurations.items():
         detector = EmbeddingTemporalDetector(EdgeConfig(models_dir=args.models, detector_device=args.device,
                                                         embed_device=args.device, **options))
         per_clip = {}
         for r in rows:
-            res = run_clip(detector, args.carla / r["mp4"], args.max_frames)
+            res = run_clip(detector, args.carla / r["mp4"], args.max_frames,
+                           vehicle_cache if len(configurations) > 1 else None)
             cm = clip_metrics(res, args.min_alarm_frames)
             cm.update(group=r["coverage_group"] if r["ev_lights"] in ("on", "off") else r["ev_lights"],
                       beacon_visibility=carla_beacon_visibility(args.carla / r["frame_annotations"]), weather=r["weather"], scenario=r["scenario"], lights=r["ev_lights"])
