@@ -125,6 +125,9 @@ class _TrackBuffer:
     active: bool = False
     score: float = 0.0
     vehicle_type: int = CIVILIAN
+    p_emergency: float = 0.0
+    p_light: float = 0.0
+    assessed: bool = False
     trace: deque = field(default_factory=lambda: deque(maxlen=90))
 
 
@@ -295,7 +298,9 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
                 pl = 1.0 / (1.0 + np.exp(-light_logit.reshape(-1)))
                 for i, tid in enumerate(ready):
                     buf = self.buffers[tid]
-                    buf.score = float((1.0 - pt[i, CIVILIAN]) * pl[i])
+                    buf.p_emergency, buf.p_light = float(1.0 - pt[i, CIVILIAN]), float(pl[i])
+                    buf.assessed = True
+                    buf.score = buf.p_emergency * buf.p_light
                     em = pt[i].copy()
                     em[CIVILIAN] = -1
                     buf.vehicle_type = int(em.argmax())
@@ -310,6 +315,9 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
                     "box": t.box, "det_conf": t.score, "type": VEHICLE_TYPES[buf.vehicle_type] if buf.active else None,
                     "type_conf": buf.score, "score": buf.score, "level": buf.trace[-1] if buf.trace else 0.0,
                     "color": None, "transitions": 0, "flashing": buf.score >= self.cfg.threshold, "alternating": False, "active": buf.active,
+                    # Two independent assessments (shown separately by the GUI).
+                    "assessed": buf.assessed, "emergency_type": VEHICLE_TYPES[buf.vehicle_type],
+                    "emergency_prob": buf.p_emergency, "light_prob": buf.p_light,
                 }
             if buf is None or not buf.active:
                 continue

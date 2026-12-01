@@ -28,7 +28,7 @@ Goal: detect **emergency vehicles with active lights** and return per frame
 
 `box_2d` is the vehicle, `lightbar_box_2d` the separate box of its lights.
 
-Methods (all selectable with `--variant` and in the desktop GUI):
+Methods (all selectable with `--variant`; the desktop GUI runs one fixed method):
 
 | Method | Pipeline |
 |---|---|
@@ -40,8 +40,14 @@ Run:
 
 ```bash
 python -m ev_pipeline video.mp4 --variant A --temporal tcn --json output/video.jsonl
-python -m src.evd.app        # desktop GUI, "Method" selects K / A-TCN / A-GRU / B
+python -m src.evd.app        # desktop GUI (RESCUE LENS): add video -> analysis -> results
+EVD_METHOD="B: photometric cascade" python -m src.evd.app   # or --method; default "A: CNN + TCN"
 ```
+
+The GUI follows the Figma redesign (light and dark theme): upload screen, progress screen and a results
+screen with a player (vehicle and light-bar boxes), a detection timeline and one card per emergency
+vehicle with two independent assessments, vehicle type and light state (active / inactive / cannot be
+assessed). A JSON report (`output/app/<video>_report.json`) is written next to the annotated video.
 
 Devices are chosen by OpenVINO priority lists (`--detector-device GPU,CPU`, `--embed-device NPU,GPU,CPU`) with a
 compile cache; VA-API decoding (`--hw-decode`) and `h264_qsv` encoding (`--encoder qsv`) are used when an Intel iGPU is present.

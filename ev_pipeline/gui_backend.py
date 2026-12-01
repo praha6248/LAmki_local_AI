@@ -121,6 +121,10 @@ class GuiPipeline:
                 "type": d["type"], "type_conf": round(float(d["type_conf"]), 2), "color": d["color"],
                 "transitions": d["transitions"], "score": round(float(d["score"]), 2), "level": round(float(d["level"]), 3),
                 "flashing": bool(d["flashing"]), "alternating": bool(d["alternating"]), "active": bool(d["active"]),
+                "assessed": bool(d.get("assessed", d["type"] is not None)),
+                "emergency_type": d.get("emergency_type", d["type"]),
+                "emergency_prob": round(float(d.get("emergency_prob", d["type_conf"] if d["type"] else 0.0)), 3),
+                "light_prob": round(float(d.get("light_prob", d["score"])), 3),
             })
         cand = sorted(tracks, key=lambda x: (x["active"], x["score"]), reverse=True)
         top = cand[0] if cand else None
