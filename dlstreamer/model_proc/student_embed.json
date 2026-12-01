@@ -1,0 +1,20 @@
+{
+  "json_schema_version": "2.2.0",
+  "input_preproc": [
+    {
+      "color_space": "RGB",
+      "mean": [123.675, 116.28, 103.53],
+      "std": [58.395, 57.12, 57.375],
+      "params": {
+        "resize": "aspect-ratio",
+        "pad_value": 114
+      }
+    }
+  ],
+  "output_postproc": [
+    {
+      "converter": "raw_data_copy",
+      "attribute_name": "student_embedding"
+    }
+  ]
+}

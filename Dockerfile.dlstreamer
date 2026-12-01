@@ -1,0 +1,19 @@
+# Intel DL Streamer + OpenVINO runtime image (Ubuntu 24.04, GStreamer + VA-API + Level Zero NPU/GPU)
+FROM intel/dlstreamer:2026.0.0-ubuntu24
+
+USER root
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app
+
+WORKDIR /app
+
+# Lightweight dependencies used by the shared TrackTemporalDecider inside gvapython
+RUN python3 -m pip install --no-cache-dir --break-system-packages opencv-python-headless numpy openvino
+
+COPY ev_pipeline ./ev_pipeline
+COPY dlstreamer ./dlstreamer
+
+USER dlstreamer
+ENTRYPOINT ["python3", "-m", "ev_pipeline"]
+CMD ["--backend", "dlstreamer", "--help"]

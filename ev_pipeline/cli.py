@@ -1,4 +1,4 @@
-"""Command line interface."""
+"""Command line interface supporting both Python/OpenCV and Intel DL Streamer backends."""
 
 from __future__ import annotations
 
@@ -17,9 +17,10 @@ def build_parser() -> argparse.ArgumentParser:
     """Create the argument parser."""
     parser = argparse.ArgumentParser(
         prog="ev_pipeline",
-        description="Detect and locate active emergency vehicles in a video file.",
+        description="Detect and locate active emergency vehicles in a video file or RTSP stream.",
     )
-    parser.add_argument("input", type=Path, help="path to the input MP4 video")
+    parser.add_argument("input", type=str, help="path to the input MP4 video (or rtsp:// URI with --backend dlstreamer)")
+    parser.add_argument("--backend", default="python", choices=["python", "dlstreamer"], help="execution engine: native Python/OpenCV or Intel DL Streamer (GStreamer)")
     parser.add_argument("--output-dir", type=Path, default=Path("output"), help="directory for default outputs")
     parser.add_argument("--output-video", type=Path, help="annotated video path (default: <output-dir>/<name>_annotated.mp4)")
     parser.add_argument("--json", dest="output_json", help="metadata path, .json or .jsonl; '-' streams JSON Lines to stdout (default: <output-dir>/<name>.json)")
@@ -36,23 +37,33 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--embed-device", default="NPU,GPU,CPU", help="OpenVINO device priority of the embedding network")
     parser.add_argument("--detect-every", type=int, default=1, help="run the detector every N frames (default: 1)")
     parser.add_argument("--threshold", type=float, help="threshold for the combined alarm (default: 0.45)")
-    parser.add_argument("--hw-decode", action="store_true", help="request VA-API hardware decoding")
+    parser.add_argument("--hw-decode", action="store_true", help="request VA-API hardware decoding (Python backend)")
     parser.add_argument("--encoder", default="cv2", choices=["cv2", "qsv"], help="video encoder (qsv = FFmpeg h264_qsv)")
+    parser.add_argument("--zero-copy", action="store_true", help="DL Streamer: keep frames in Intel iGPU VASurface memory with vaapi-surface-sharing")
+    parser.add_argument("--mqtt-address", help="DL Streamer: publish per-frame metadata to an MQTT broker (host:port)")
+    parser.add_argument("--mqtt-topic", default="lamki/emergency", help="DL Streamer: MQTT topic for published alerts")
+    parser.add_argument("--print-gst-pipeline", action="store_true", help="DL Streamer: print the resolved gst-launch-1.0 pipeline and exit")
     parser.add_argument("--log-level", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR"])
     return parser
 
 
-def config_from_args(args: argparse.Namespace) -> PipelineConfig:
-    """Resolve parsed arguments into a pipeline configuration."""
-    stem = args.input.stem
+def _resolve_outputs(args: argparse.Namespace) -> tuple[Path | None, str | None, bool]:
+    """Resolve output video, JSON path and display flag."""
+    stem = Path(args.input.split("://")[-1]).stem or "stream"
     output_video = None if args.no_video else args.output_video or args.output_dir / f"{stem}_annotated.mp4"
     output_json = None if args.no_json else args.output_json or str(args.output_dir / f"{stem}.json")
     display = not args.no_display
     if display and not display_available():
         log.warning("No graphical display detected, running without preview window")
         display = False
+    return output_video, output_json, display
+
+
+def config_from_args(args: argparse.Namespace) -> PipelineConfig:
+    """Resolve parsed arguments into a Python pipeline configuration."""
+    output_video, output_json, display = _resolve_outputs(args)
     return PipelineConfig(
-        input_path=args.input,
+        input_path=Path(args.input),
         output_video=output_video,
         output_json=output_json,
         display=display,
@@ -79,12 +90,40 @@ def detector_from_args(args: argparse.Namespace):
     return EmbeddingTemporalDetector(cfg)
 
 
+def _run_dlstreamer(args: argparse.Namespace) -> int:
+    """Configure and launch (or print) the Intel DL Streamer backend."""
+    from .dlstreamer import DlStreamerConfig, build_gst_pipeline, run_dlstreamer_pipeline
+
+    output_video, output_json, display = _resolve_outputs(args)
+    dl_cfg = DlStreamerConfig(
+        input_source=args.input,
+        models_dir=args.models_dir,
+        detector_device=args.detector_device,
+        embed_device=args.embed_device,
+        detect_every=args.detect_every or 1,
+        threshold=args.threshold,
+        zero_copy=args.zero_copy,
+        output_video=output_video,
+        output_json=output_json,
+        display=display,
+        realtime=args.realtime,
+        mqtt_address=args.mqtt_address,
+        mqtt_topic=args.mqtt_topic,
+    )
+    if args.print_gst_pipeline:
+        print(build_gst_pipeline(dl_cfg))
+        return 0
+    return run_dlstreamer_pipeline(dl_cfg)
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the pipeline from command line arguments and return the exit code."""
     args = build_parser().parse_args(argv)
     logging.basicConfig(level=args.log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    config = config_from_args(args)
     try:
+        if args.backend == "dlstreamer":
+            return _run_dlstreamer(args)
+        config = config_from_args(args)
         run_pipeline(config, detector_from_args(args))
     except (FileNotFoundError, ValueError, RuntimeError) as exc:
         log.error("%s", exc)

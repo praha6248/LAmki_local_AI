@@ -296,7 +296,7 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
         return _TrackBuffer(feats=deque(maxlen=w), masks=deque(maxlen=w), flash=deque(maxlen=w), last_seen=frame_idx)
 
     def start_video(self, fps: float) -> None:
-        """Reset tracker and buffers."""
+        """Reset tracker and shared temporal buffers."""
         super().start_video(fps)
         self.buffers = {}
         self.track_debug = {}
