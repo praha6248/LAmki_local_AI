@@ -7,7 +7,7 @@ from typing import Iterable
 import cv2
 import numpy as np
 
-from .detection import BoxXYXY, Detection, FrameResult
+from .detection import BoxXYXY, Detection, FlickerHeatmap, FrameResult
 
 COLOR_ALERT = (0, 0, 255)
 COLOR_CLEAR = (0, 150, 0)
@@ -62,10 +62,33 @@ def draw_box(
         draw_label(frame, label, anchor, color, scale * 0.75, text_thickness, above=label_above)
 
 
-def draw_detections(frame: np.ndarray, detections: Iterable[Detection]) -> None:
-    """Draw vehicle and lightbar boxes for all detections."""
+def draw_flicker_heatmap(frame: np.ndarray, hm: FlickerHeatmap, alpha: float = 0.45) -> None:
+    """Overlay the flicker heatmap of an alarm (colour = 1-5 Hz energy) and label the peak cell's frequency."""
+    x1, y1, x2, y2 = hm.rect
+    if x2 - x1 < 2 or y2 - y1 < 2:
+        return
+    energy = np.clip(hm.energy, 0.0, 1.0)
+    heat = cv2.resize((energy * 255).astype(np.uint8), (x2 - x1, y2 - y1), interpolation=cv2.INTER_NEAREST)
+    colour = cv2.applyColorMap(heat, cv2.COLORMAP_JET)
+    weight = (heat.astype(np.float32) / 255.0 * alpha)[..., None]
+    roi = frame[y1:y2, x1:x2]
+    roi[:] = (roi.astype(np.float32) * (1 - weight) + colour.astype(np.float32) * weight).astype(np.uint8)
+    rows, cols = energy.shape
+    r, c, f = hm.peak()
+    cw, ch = (x2 - x1) / cols, (y2 - y1) / rows
+    px1, py1 = int(x1 + c * cw), int(y1 + r * ch)
+    cv2.rectangle(frame, (px1, py1), (int(px1 + cw), int(py1 + ch)), COLOR_TEXT, 1)
+    if f > 0:
+        scale, thickness = text_style(frame)
+        draw_label(frame, f"{f:.1f} Hz ({hm.source})", (x1, y2), (90, 30, 140), scale * 0.6, max(1, thickness - 1), above=False)
+
+
+def draw_detections(frame: np.ndarray, detections: Iterable[Detection], heatmap: bool = False) -> None:
+    """Draw vehicle and lightbar boxes for all detections (and the flicker heatmap when requested)."""
     _, thickness = text_style(frame)
     for det in detections:
+        if heatmap and det.flicker is not None:
+            draw_flicker_heatmap(frame, det.flicker)
         manual = det.source == "manual"
         color = COLOR_MANUAL if manual else COLOR_ALERT
         tag = "manual" if manual else (det.vehicle_type or "emergency")
@@ -128,8 +151,8 @@ def draw_hud(frame: np.ndarray, result: FrameResult, current_fps: float, average
 
 
 def annotate_frame(frame: np.ndarray, result: FrameResult, current_fps: float, average_fps: float,
-                   *, boxes: list[Detection] | None = None) -> np.ndarray:
+                   *, boxes: list[Detection] | None = None, heatmap: bool = False) -> np.ndarray:
     """Draw detections and the overlay onto the frame in place and return it."""
-    draw_detections(frame, result.vehicles if boxes is None else boxes)
+    draw_detections(frame, result.vehicles if boxes is None else boxes, heatmap=heatmap)
     draw_hud(frame, result, current_fps, average_fps)
     return frame

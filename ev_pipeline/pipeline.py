@@ -32,6 +32,7 @@ class PipelineConfig:
     prefetch: int = 8
     hw_decode: bool = False
     encoder: str = "cv2"
+    flicker_heatmap: bool = False  # overlay the per-alarm flicker heatmap (explainability)
 
 
 @dataclass
@@ -96,7 +97,7 @@ def run_pipeline(config: PipelineConfig, detector: Detector | None = None) -> Pi
                     warning_lights_detected=lights,
                 )
                 emergency_frames += result.emergency_active
-                annotate_frame(frame, result, meter.current, meter.average)
+                annotate_frame(frame, result, meter.current, meter.average, heatmap=config.flicker_heatmap)
                 if sink is not None:
                     sink.write(frame)
                 if metadata is not None:

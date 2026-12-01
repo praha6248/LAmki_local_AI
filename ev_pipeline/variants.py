@@ -12,11 +12,11 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .detection import Detection, clip_box
+from .detection import Detection, FlickerHeatmap, clip_box
 from .edge import WINDOW
 from .flash import NUM_EXTENDED_FLASH_FEATURES, NUM_FLASH_FEATURES, FlashAnalyzer
 from .flash_legacy import LegacyFlashAnalyzer
-from .flicker import NUM_GRID_FEATURES, flicker_grid
+from .flicker import NUM_GRID_FEATURES, TOP_FRACTION, flicker_grid, heatmap_from_window, mask_heatmap
 from .labels import CIVILIAN, VEHICLE_TYPES
 from .ov_runtime import StudentEmbedder, YoloDetector, compile_with_fallback
 from .tracking import Track, VehicleTracker
@@ -330,6 +330,33 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
         grid = (cv2.resize(mask.astype(np.float32), (GRID, GRID), interpolation=cv2.INTER_AREA) > 0).astype(np.uint8)
         return feats, grid, roof_med
 
+    def _explain(self, buf: _TrackBuffer, box, rect, size) -> FlickerHeatmap | None:
+        """Flicker heatmap of an active alarm: grid cells and frequency (b4 explainability).
+
+        Uses the 1-5 Hz energy of the flicker grid when the model has one,
+        otherwise the switching share of the thresholded flash masks over the
+        expanded crop (``flicker_mask`` data) with the dominant frequency of the
+        track's flash trace.
+        """
+        try:
+            if self.use_grid and len(buf.grids) >= 4:
+                energy, freq, _ = heatmap_from_window(np.stack(buf.grids), fps=self.cfg.sample_fps)
+                x1, y1, x2, y2 = box
+                region = (x1, y1, x2, int(y1 + (y2 - y1) * TOP_FRACTION))
+                src = "grid"
+            elif len(buf.flash) >= 3:
+                energy, freq = mask_heatmap(list(buf.flash), list(buf.trace)[-self.window:], self.cfg.sample_fps)
+                region, src = rect, "mask"
+            else:
+                return None
+        except Exception:  # explanation must never break detection
+            log.debug("flicker heatmap failed", exc_info=True)
+            return None
+        peak = float(energy.max())
+        if peak <= 0:
+            return None
+        return FlickerHeatmap(clip_box(region, size[1], size[0]), (energy / peak).astype(np.float32), freq.astype(np.float32), src)
+
     def _prune_and_gap_fill(self, alive: set[int], index: int, sampled: bool) -> None:
         """Drop expired buffers and insert zero-masked gap slots for occluded tracks."""
         ttl_frames = max(0, round(self.fps * self.cfg.buffer_ttl_s))
@@ -452,6 +479,7 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
                     vehicle_type=VEHICLE_TYPES[buf.vehicle_type],
                     track_id=t.track_id,
                     flash_trace=tuple(buf.trace),
+                    flicker=self._explain(buf, t.box, rect, size),
                 )
             )
         return out

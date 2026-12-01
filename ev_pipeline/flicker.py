@@ -119,3 +119,23 @@ def heatmap_from_window(grids: np.ndarray, mask: np.ndarray | None = None, fps: 
         energy = energy + intra**2
     dom = freqs[power.argmax(1)] if len(freqs) else np.zeros(GRID_CELLS, np.float32)
     return energy.reshape(ROWS, COLS), dom.reshape(ROWS, COLS).astype(np.float32), freqs
+
+
+def mask_heatmap(masks: list[np.ndarray], trace: list[float] | None = None, fps: float = 15.0) -> tuple[np.ndarray, np.ndarray]:
+    """Fallback explanation from thresholded flash masks (models without a flicker grid).
+
+    ``masks`` are the per-sample binary accumulation grids of the track; the
+    energy of a pixel is the share of frames in which it switched state. One
+    dominant 1-5 Hz frequency of the track's flash ``trace`` is used for all cells.
+    """
+    stack = np.stack(masks).astype(np.float32)
+    energy = np.abs(np.diff(stack, axis=0)).mean(0) if len(stack) > 1 else stack[0]
+    freq = 0.0
+    if trace is not None and len(trace) >= 4:
+        sig = np.asarray(trace, np.float32)
+        cos, sin, freqs = band_energy_basis(len(sig), fps)
+        if len(freqs):
+            sig = sig - sig.mean()
+            power = (sig @ cos) ** 2 + (sig @ sin) ** 2
+            freq = float(freqs[int(np.argmax(power))]) if power.max() > 0 else 0.0
+    return energy, np.full(energy.shape, freq, np.float32)

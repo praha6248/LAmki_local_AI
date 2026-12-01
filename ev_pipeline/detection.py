@@ -23,6 +23,27 @@ def clip_box(box: tuple[float, float, float, float], width: int, height: int) ->
 
 
 @dataclass(frozen=True)
+class FlickerHeatmap:
+    """Explanation of an alarm: where in the vehicle box and at what frequency the light flickered.
+
+    ``energy`` and ``freq_hz`` are ``(rows, cols)`` arrays over ``rect`` (pixel
+    ``xyxy``); ``energy`` is normalised to a maximum of 1. ``source`` is
+    ``grid`` (1-5 Hz band energy of the flicker grid) or ``mask`` (fallback
+    from the thresholded flash masks, one frequency for the whole track).
+    """
+
+    rect: BoxXYXY
+    energy: np.ndarray = field(repr=False)
+    freq_hz: np.ndarray = field(repr=False)
+    source: str = "grid"
+
+    def peak(self) -> tuple[int, int, float]:
+        """``(row, col, frequency_hz)`` of the cell with the highest energy."""
+        r, c = np.unravel_index(int(np.argmax(self.energy)), self.energy.shape)
+        return int(r), int(c), float(self.freq_hz[r, c])
+
+
+@dataclass(frozen=True)
 class Detection:
     """Single active emergency vehicle detection in pixel coordinates."""
 
@@ -34,6 +55,7 @@ class Detection:
     vehicle_type: str | None = field(default=None, compare=False)
     track_id: int | None = field(default=None, compare=False)
     flash_trace: tuple[float, ...] | None = field(default=None, compare=False, repr=False)
+    flicker: FlickerHeatmap | None = field(default=None, compare=False, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the detection to the output JSON schema."""

@@ -37,6 +37,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--embed-device", default="NPU,GPU,CPU", help="OpenVINO device priority of the embedding network")
     parser.add_argument("--detect-every", type=int, default=1, help="run the detector every N frames (default: 1)")
     parser.add_argument("--threshold", type=float, help="threshold for the combined alarm (default: 0.45)")
+    parser.add_argument("--flicker-heatmap", action="store_true", help="overlay a flicker heatmap (cells and frequency) on each alarm")
     parser.add_argument("--hw-decode", action="store_true", help="request VA-API hardware decoding (Python backend)")
     parser.add_argument("--encoder", default="cv2", choices=["cv2", "qsv"], help="video encoder (qsv = FFmpeg h264_qsv)")
     parser.add_argument("--zero-copy", action="store_true", help="DL Streamer: keep frames in Intel iGPU VASurface memory with vaapi-surface-sharing")
@@ -72,6 +73,7 @@ def config_from_args(args: argparse.Namespace) -> PipelineConfig:
         prefetch=args.prefetch,
         hw_decode=args.hw_decode,
         encoder=args.encoder,
+        flicker_heatmap=args.flicker_heatmap,
     )
 
 

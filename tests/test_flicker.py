@@ -47,3 +47,22 @@ def test_band_model_roundtrip_and_freeze():
     fz = freeze(x, m, grid_dim=NUM_GRID_FEATURES)
     half = NUM_GRID_FEATURES // 2
     assert torch.allclose(fz[..., -half:], fz[..., -NUM_GRID_FEATURES:-half])
+
+
+def test_heatmap_overlay_and_mask_fallback():
+    from ev_pipeline.annotate import draw_flicker_heatmap
+    from ev_pipeline.detection import FlickerHeatmap
+    from ev_pipeline.flicker import mask_heatmap
+
+    masks = [np.zeros((32, 32), np.uint8) for _ in range(16)]
+    for i, mk in enumerate(masks):
+        if i % 4 < 2:
+            mk[2:5, 20:26] = 1
+    trace = [1.0 if i % 4 < 2 else 0.0 for i in range(16)]
+    energy, freq = mask_heatmap(masks, trace)
+    assert energy[3, 22] > 0 and energy[20, 5] == 0
+    assert 3.0 <= freq[0, 0] <= 4.5
+    frame = np.zeros((200, 300, 3), np.uint8)
+    hm = FlickerHeatmap((50, 40, 250, 160), energy / energy.max(), freq, "mask")
+    draw_flicker_heatmap(frame, hm)
+    assert frame[40:160, 50:250].any() and not frame[:30].any()
