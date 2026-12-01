@@ -19,9 +19,10 @@ Stage ``assemble``: tracks are labelled and cut into windows.
   labelled from their per-frame ground truth: a track takes the CARLA actor it
   overlaps most (IoU >= 0.3); an emergency actor gives the vehicle type and,
   per window, the light label (``lights_active`` in >= 75 % of the annotated
-  frames -> 1, in none -> 0, otherwise ignored). Light-on windows of clips whose
-  rendered beacons are hardly visible (``carla_beacon_visibility`` below
-  ``CARLA_MIN_BEACON``) are ignored as well. CARLA train and valid clips
+  frames -> 1, in none -> 0, otherwise ignored). A light-on window also needs
+  calibrated lamp boxes (the units that carry the painted LED glow of the
+  generator) in >= 30 % of its frames, otherwise it is ignored: e.g. a fire
+  truck seen from the side shows no beacon. CARLA train and valid clips
   go to the ``train`` split only (source ``carla``); CARLA test clips stay out
   for ``training/evaluate_carla.py``, and model selection stays on real valid.
 """
@@ -49,25 +50,23 @@ from training.prepare_crops import expand_crop
 TARGET_FPS = 15.0
 SOURCE_IDS = {"matched": 0, "unmatched": 1, "intersection": 2, "still": 3, "carla": 4}
 CARLA_TYPES = {"policja": 0, "straz_pozarna": 1, "karetki": 2}
-CARLA_MIN_BEACON = 0.003     # 90th percentile of lit beacon pixels / vehicle box area
+CARLA_MIN_LAMP_FRAC = 0.3    # share of window frames with visible (glowing) lamp units for a light-on label
+CARLA_MIN_BEACON = 0.2       # share of light-on frames with visible lamp units below which a clip counts as weak
 
 
 def carla_beacon_visibility(jsonl: Path) -> float | None:
-    """90th percentile of lit beacon pixels relative to the box area of the active emergency vehicle.
+    """Share of the light-on frames of the emergency vehicle (>= 40 px wide) that show calibrated lamp units.
 
-    ``beacon_px`` comes from the generator (blue / red lit pixels on the clean
-    render). Vehicles narrower than 40 px are skipped. ``None`` if the clip has
-    no such frame (e.g. lights off).
+    The generator paints the LED glow exactly on these units (``beacon_boost``),
+    so the share says how much of the clip shows a visible beacon. ``None`` if
+    the clip has no such frame (e.g. lights off).
     """
-    rel = []
+    vis = []
     for line in jsonl.read_text().splitlines():
         for o in json.loads(line)["objects"]:
-            if o.get("emergency") and o.get("lights_active") and "beacon_px" in o:
-                x1, y1, x2, y2 = o["xyxy_norm"]
-                w, h = (x2 - x1) * 1280, (y2 - y1) * 720      # CARLA clips are rendered at 1280x720
-                if w >= 40:
-                    rel.append(o["beacon_px"] / max(w * h, 1.0))
-    return float(np.percentile(rel, 90)) if rel else None
+            if o.get("emergency") and o.get("lights_active") and (o["xyxy_norm"][2] - o["xyxy_norm"][0]) * 1280 >= 40:
+                vis.append(bool(o.get("lamps")))
+    return float(np.mean(vis)) if vis else None
 
 
 def load_student(path: Path, device: torch.device) -> StudentNet:
@@ -288,8 +287,8 @@ def label_video(meta: dict, annotations: dict[str, list[dict]]) -> dict[int, tup
     return link_fragments(tracks, labelled, max_gap=int(fps))
 
 
-def label_carla(meta: dict, root: Path) -> dict[int, tuple[int, dict[int, bool]]]:
-    """Map tracker ids of a CARLA clip to ``(vehicle_type, {frame: lights_active})`` from the ground truth."""
+def label_carla(meta: dict, root: Path) -> dict[int, tuple[int, dict[int, tuple[bool, bool]]]]:
+    """Map tracker ids of a CARLA clip to ``(vehicle_type, {frame: (lights_active, lamps_visible)})`` from the ground truth."""
     gt: dict[int, list[dict]] = {}
     for line in (root / meta["frame_annotations"]).read_text().splitlines():
         e = json.loads(line)
@@ -308,19 +307,23 @@ def label_carla(meta: dict, root: Path) -> dict[int, tuple[int, dict[int, bool]]
         actor = max(set(v), key=v.count)
         first = next(iter(actors[actor].values()))
         if first.get("emergency") and first["cls"] in CARLA_TYPES:
-            out[tid] = (CARLA_TYPES[first["cls"]], {f: bool(o.get("lights_active")) for f, o in actors[actor].items()})
+            out[tid] = (CARLA_TYPES[first["cls"]], {f: (bool(o.get("lights_active")), bool(o.get("lamps"))) for f, o in actors[actor].items()})
         else:
             out[tid] = (CIVILIAN, {})
     return out
 
 
-def carla_window_light(lights: dict[int, bool], f0: int, f1: int) -> int:
+def carla_window_light(lights: dict[int, tuple[bool, bool]], f0: int, f1: int) -> int:
     """Light label of frames ``f0..f1`` of a CARLA emergency actor (1, 0 or IGNORE)."""
     states = [lights[f] for f in range(f0, f1 + 1) if f in lights]
     if not states:
         return IGNORE
-    frac = sum(states) / len(states)
-    return 1 if frac >= 0.75 else 0 if frac == 0 else IGNORE
+    frac = sum(a for a, _ in states) / len(states)
+    if frac == 0:
+        return 0
+    if frac >= 0.75 and sum(v for _, v in states) / len(states) >= CARLA_MIN_LAMP_FRAC:
+        return 1
+    return IGNORE
 
 
 def add_carla(args: argparse.Namespace, add) -> None:
@@ -332,8 +335,6 @@ def add_carla(args: argparse.Namespace, add) -> None:
         z = np.load(feat_file)
         step = int(z["step"])
         labelled = label_carla(meta, args.carla_root)
-        vis = carla_beacon_visibility(args.carla_root / meta["frame_annotations"])
-        weak = vis is not None and vis < CARLA_MIN_BEACON
         for tid in np.unique(z["ids"]):
             if int(tid) not in labelled:
                 continue
@@ -344,8 +345,6 @@ def add_carla(args: argparse.Namespace, add) -> None:
             stride = args.em_stride if vt != CIVILIAN else args.civ_stride
             for x, m, f0, f1 in windows_for_track(tr, step, stride, args.min_valid, args.window):
                 yl = 0 if vt == CIVILIAN else carla_window_light(lights, f0, f1)
-                if weak and yl == 1:
-                    yl = IGNORE              # lights on in the simulator but not visible in the render
                 add("train", x, m, vt, yl, args.carla_weight, "carla", meta["id"])
 
 

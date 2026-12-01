@@ -7,9 +7,9 @@ generated with controlled light states (``manifest.csv`` column ``ev_lights``,
 
 * ``ev_lights = on``  -> positive clip: an alarm is expected; localisation is
   scored against the ground-truth emergency-vehicle boxes of the per-frame JSONL.
-  Clips whose rendered beacons are hardly visible
-  (``build_sequences.carla_beacon_visibility`` below ``CARLA_MIN_BEACON``) form
-  the separate group ``on_weak_beacon`` and are left out of the recall;
+  Clips whose lamp units are visible in under 20 % of the light-on frames
+  (``build_sequences.carla_beacon_visibility``) form the separate group
+  ``on_weak_beacon`` and are left out of the recall;
 * ``ev_lights = off`` -> every alarm is a false alarm;
 * ``ev_lights = switch_on / switch_off`` -> lights change during the clip: reported
   as their own groups only (localisation still uses the per-frame light state).
