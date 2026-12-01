@@ -1,0 +1,15 @@
+.git
+.gitattributes
+.gitignore
+.dockerignore
+.venv
+.pytest_cache
+**/__pycache__
+**/*.pyc
+data
+output
+tests
+docker
+Dockerfile
+docker-compose.yml
+*.md

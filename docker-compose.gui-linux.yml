@@ -1,0 +1,8 @@
+# App window from the container on Linux. Run `xhost +local:docker` on the host first.
+services:
+  evd:
+    environment:
+      DISPLAY: ${DISPLAY:-:0}
+      QT_X11_NO_MITSHM: "1"
+    volumes:
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw

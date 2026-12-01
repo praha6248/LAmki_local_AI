@@ -1,0 +1,355 @@
+"""Turn vehicle tracks into labelled 16-frame windows for the temporal model.
+
+Stage ``extract``: for every tracked video the frames are decoded at about
+15 FPS, every track box is cropped and described by the student embedding
+(path A) and the six flash features (path B).
+
+Stage ``assemble``: tracks are labelled and cut into windows.
+
+* A track that overlaps a manually annotated box (IoU >= 0.3) gets the vehicle
+  type of the annotation. Track fragments that continue it (ByteTrack id
+  switches) inherit the label.
+* The light state comes from the flashing / no-flash intervals and phase
+  sequences, otherwise from the clip-level ``sygnaly_pojazdu=active`` flag;
+  everything else is ``IGNORE`` for the light head.
+* Other tracks in emergency clips are treated as civilian with lights off,
+  with a low sample weight, because the annotation covers selected vehicles
+  only.
+* Tracks in intersection videos are civilian with lights off.
+* Still crops are turned into 16-frame pseudo-sequences with per-frame
+  photometric jitter; they mainly train the type head.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import random
+from collections import defaultdict
+from pathlib import Path
+
+import cv2
+import numpy as np
+import torch
+
+from ev_pipeline.edge import WINDOW
+from ev_pipeline.flash import FlashAnalyzer
+from ev_pipeline.labels import CIVILIAN, IGNORE, VIDEO_CLASS_MAP
+from ev_pipeline.models.student import StudentNet
+from training.common import preprocess_batch
+from training.prepare_crops import expand_crop
+
+TARGET_FPS = 15.0
+SOURCE_IDS = {"matched": 0, "unmatched": 1, "intersection": 2, "still": 3}
+
+
+def load_student(path: Path, device: torch.device) -> StudentNet:
+    """Load the trained student checkpoint in eval mode."""
+    ckpt = torch.load(path, map_location="cpu", weights_only=False)
+    model = StudentNet(ckpt["backbone"], teacher_dim=ckpt["teacher_dim"], pretrained=False)
+    model.load_state_dict(ckpt["state_dict"])
+    return model.to(device).eval()
+
+
+class FeatureExtractor:
+    """Batched embedding + flash feature extraction for crops."""
+
+    def __init__(self, student: StudentNet, device: torch.device) -> None:
+        """Wrap the student and the flash analyser."""
+        self.student, self.device, self.flash = student, device, FlashAnalyzer()
+
+    @torch.no_grad()
+    def __call__(self, crops: list[np.ndarray]) -> np.ndarray:
+        """Return ``(N, 134)`` features for BGR crops."""
+        if not crops:
+            return np.zeros((0, self.student.embed_dim + 6), dtype=np.float32)
+        out = []
+        for i in range(0, len(crops), 128):
+            batch = torch.from_numpy(preprocess_batch(crops[i : i + 128])).to(self.device)
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                emb = self.student(batch)["embedding"].float().cpu().numpy()
+            out.append(emb)
+        emb = np.concatenate(out)
+        flash = np.stack([self.flash(c) for c in crops])
+        return np.concatenate([emb, flash], axis=1).astype(np.float32)
+
+
+def extract(args: argparse.Namespace) -> None:
+    """Compute per-frame features of every track in every video."""
+    device = torch.device("cuda")
+    fx = FeatureExtractor(load_student(args.student, device), device)
+    args.features.mkdir(parents=True, exist_ok=True)
+    for track_file in sorted(args.tracks.glob("*.json")):
+        target = args.features / f"{track_file.stem}.npz"
+        if target.exists():
+            continue
+        meta = json.loads(track_file.read_text())
+        step = max(1, round(meta["fps"] / TARGET_FPS))
+        cap = cv2.VideoCapture(str(args.data / meta["mp4"]))
+        ids, frames, boxes, crops = [], [], [], []
+        for entry in meta["frames"]:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            if entry["f"] % step or not entry["objs"]:
+                continue
+            h, w = frame.shape[:2]
+            objs = sorted(entry["objs"], key=lambda o: -(o["box"][2] - o["box"][0]) * (o["box"][3] - o["box"][1]))
+            for obj in objs[: args.max_tracks_per_frame]:
+                x1, y1, x2, y2 = obj["box"]
+                if min((x2 - x1) * w, (y2 - y1) * h) < 16:
+                    continue
+                crop = expand_crop(frame, (x1 * w, y1 * h, x2 * w, y2 * h))
+                if crop is None:
+                    continue
+                ids.append(obj["id"])
+                frames.append(entry["f"])
+                boxes.append(obj["box"])
+                crops.append(crop)
+        cap.release()
+        feats = fx(crops)
+        np.savez_compressed(target, ids=np.array(ids, np.int32), frames=np.array(frames, np.int32), boxes=np.array(boxes, np.float32).reshape(-1, 4), feats=feats.astype(np.float16), step=step)
+        print(f"{track_file.stem}: {len(ids)} crops", flush=True)
+
+
+def iou(a, b) -> float:
+    """Intersection over union of two ``xyxy`` boxes."""
+    ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    inter = ix * iy
+    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / union if union > 0 else 0.0
+
+
+def load_light_intervals(data: Path) -> tuple[dict, set]:
+    """Return per-clip ``[(start, end, state)]`` intervals and the set of active clips."""
+    intervals: dict[str, list[tuple[float, float, int]]] = defaultdict(list)
+    for line in (data / "lampa/wideo/dlugie/okna_wideo.jsonl").read_text().splitlines():
+        e = json.loads(line)
+        if "flashing" in (e["emergency_light"], e["warning_light"]):
+            intervals[e["clip_id"]].append((e["start_s"], e["end_s"], 1))
+        elif e["emergency_light"] == "no_flash_visible":
+            intervals[e["clip_id"]].append((e["start_s"], e["end_s"], 0))
+    for line in (data / "lampa/wideo/dlugie/sekwencje_migania.jsonl").read_text().splitlines():
+        e = json.loads(line)
+        intervals[e["id"]].append((e["start_s"], e["end_s"], 1 if e["state"] == "flashing" else 0))
+    with open(data / "wideo/dlugie/manifest.csv", newline="") as fh:
+        active = {r["id"] for r in csv.DictReader(fh) if r["sygnaly_pojazdu"] == "active"}
+    return intervals, active
+
+
+def window_light(clip: str, t0: float, t1: float, intervals: dict, active: set) -> int:
+    """Light label of a time span of a clip (1 active, 0 inactive, IGNORE unknown)."""
+    best, best_overlap = None, 0.0
+    for s, e, state in intervals.get(clip, []):
+        overlap = min(t1, e) - max(t0, s)
+        if overlap > best_overlap:
+            best, best_overlap = state, overlap
+    if best is not None and best_overlap >= 0.5 * (t1 - t0):
+        return best
+    return 1 if clip in active else IGNORE
+
+
+def link_fragments(tracks: dict[int, dict], labelled: dict[int, int], max_gap: int) -> dict[int, int]:
+    """Propagate labels to track fragments that continue a labelled track."""
+    changed = True
+    while changed:
+        changed = False
+        for tid, tr in tracks.items():
+            if tid in labelled:
+                continue
+            for lid in list(labelled):
+                other = tracks[lid]
+                for a, b in ((other, tr), (tr, other)):
+                    gap = b["frames"][0] - a["frames"][-1]
+                    if 0 <= gap <= max_gap and iou(a["boxes"][-1], b["boxes"][0]) > 0.2:
+                        labelled[tid] = labelled[lid]
+                        changed = True
+                        break
+                if tid in labelled:
+                    break
+    return labelled
+
+
+def raw_tracks(meta: dict) -> dict[int, dict]:
+    """Group the per-frame tracker output of a video into tracks."""
+    tracks: dict[int, dict] = {}
+    for entry in meta["frames"]:
+        for obj in entry["objs"]:
+            tr = tracks.setdefault(obj["id"], {"frames": [], "boxes": []})
+            tr["frames"].append(entry["f"])
+            tr["boxes"].append(obj["box"])
+    return tracks
+
+
+def load_annotations(data: Path) -> dict[str, list[dict]]:
+    """Return manual and propagated vehicle boxes of the long clips by clip id."""
+    annotations: dict[str, list[dict]] = defaultdict(list)
+    for line in (data / "pojazd/wideo/klatki_pojazdow.jsonl").read_text().splitlines():
+        e = json.loads(line)
+        annotations[e["id"]].append(e)
+    return annotations
+
+
+def label_video(meta: dict, annotations: dict[str, list[dict]]) -> dict[int, int]:
+    """Assign vehicle types to the tracks of one video.
+
+    A track is labelled when it overlaps an annotated box (IoU >= 0.3, +-2
+    frames); fragments continuing a labelled track inherit its label.
+    """
+    fps, clip = meta["fps"], meta["id"]
+    tracks = raw_tracks(meta)
+    by_frame = {e["f"]: e["objs"] for e in meta["frames"]}
+    votes: dict[int, list[int]] = defaultdict(list)
+    for ann in annotations.get(clip, []):
+        f = int(round(ann["timestamp_s"] * fps))
+        cands = [o for df in (0, -1, 1, -2, 2) for o in by_frame.get(f + df, [])]
+        for obj in ann["objects"]:
+            vt = VIDEO_CLASS_MAP.get(obj["class"])
+            if vt is None or not cands:
+                continue
+            best = max(cands, key=lambda o: iou(o["box"], obj["xyxy_norm"]))
+            if iou(best["box"], obj["xyxy_norm"]) >= 0.3:
+                votes[best["id"]].append(vt)
+    labelled = {tid: max(set(v), key=v.count) for tid, v in votes.items()}
+    return link_fragments(tracks, labelled, max_gap=int(fps))
+
+
+def windows_for_track(tr: dict, step: int, stride: int, min_valid: int):
+    """Yield ``(features, mask, first_frame, last_frame)`` windows of a track."""
+    frames = np.asarray(tr["frames"])
+    slots = (frames - frames[0]) // step
+    n = int(slots[-1]) + 1
+    if n < min_valid:
+        return
+    dense = np.zeros((n, tr["feats"].shape[1]), np.float32)
+    mask = np.zeros(n, np.float32)
+    dense[slots] = tr["feats"]
+    mask[slots] = 1.0
+    starts = range(0, max(1, n - WINDOW + 1), stride)
+    for s in starts:
+        x = np.zeros((WINDOW, dense.shape[1]), np.float32)
+        m = np.zeros(WINDOW, np.float32)
+        seg = dense[s : s + WINDOW]
+        x[: len(seg)] = seg
+        m[: len(seg)] = mask[s : s + WINDOW]
+        if m.sum() >= min_valid:
+            yield x, m, int(frames[0] + s * step), int(frames[0] + (s + WINDOW - 1) * step)
+
+
+def assemble(args: argparse.Namespace) -> None:
+    """Label tracks, cut windows and write one ``.npz`` file per split."""
+    rng = random.Random(0)
+    intervals, active = load_light_intervals(args.data)
+    annotations = load_annotations(args.data)
+    out: dict[str, dict[str, list]] = defaultdict(lambda: defaultdict(list))
+
+    def add(split, x, m, yt, yl, w, src, clip):
+        d = out[split]
+        d["x"].append(x.astype(np.float16))
+        d["m"].append(m)
+        d["type"].append(yt)
+        d["light"].append(yl)
+        d["w"].append(w)
+        d["src"].append(SOURCE_IDS[src])
+        d["clip"].append(clip)
+
+    for feat_file in sorted(args.features.glob("*.npz")):
+        meta = json.loads((args.tracks / f"{feat_file.stem}.json").read_text())
+        z = np.load(feat_file)
+        step, fps, clip, split = int(z["step"]), meta["fps"], meta["id"], meta["split"]
+        intersection = meta["klasa"] == "sygnalizacja_swietlna"
+        tracks: dict[int, dict] = {}
+        for tid in np.unique(z["ids"]):
+            sel = np.where(z["ids"] == tid)[0]
+            order = sel[np.argsort(z["frames"][sel])]
+            tracks[int(tid)] = {"frames": z["frames"][order].tolist(), "boxes": z["boxes"][order].tolist(), "feats": z["feats"][order].astype(np.float32)}
+        labelled = {} if intersection else label_video(meta, annotations)
+        for tid, tr in tracks.items():
+            if intersection:
+                src, stride = "intersection", args.civ_stride
+            elif tid in labelled:
+                src, stride = "matched", args.em_stride
+            else:
+                src, stride = "unmatched", args.civ_stride
+            for x, m, f0, f1 in windows_for_track(tr, step, stride, args.min_valid):
+                if src == "matched":
+                    yl = window_light(clip, f0 / fps, (f1 + 1) / fps, intervals, active)
+                    add(split, x, m, labelled[tid], yl, 1.0, src, clip)
+                elif src == "unmatched":
+                    add(split, x, m, CIVILIAN, 0, args.unmatched_weight, src, clip)
+                else:
+                    if rng.random() < args.intersection_keep:
+                        add(split, x, m, CIVILIAN, 0, 1.0, src, clip)
+
+    if args.stills:
+        add_stills(args, add)
+    args.out.mkdir(parents=True, exist_ok=True)
+    for split, d in out.items():
+        arrays = {k: np.stack(v) if k in ("x", "m") else np.array(v) for k, v in d.items()}
+        np.savez(args.out / f"{split}.npz", **arrays)
+        src = arrays["src"]
+        print(split, {name: int((src == i).sum()) for name, i in SOURCE_IDS.items()},
+              "light+", int((arrays["light"] == 1).sum()), "light-", int((arrays["light"] == 0).sum()),
+              "types", np.bincount(arrays["type"][arrays["type"] >= 0], minlength=5).tolist())
+
+
+def add_stills(args: argparse.Namespace, add) -> None:
+    """Create 16-frame pseudo-sequences from still crops with per-frame jitter."""
+    device = torch.device("cuda")
+    fx = FeatureExtractor(load_student(args.student, device), device)
+    rng = random.Random(1)
+    with open(args.crops / "crops.csv", newline="") as fh:
+        rows = [r for r in csv.DictReader(fh) if r["source"] != "video"]
+    rng.shuffle(rows)
+    per_split = defaultdict(int)
+    for row in rows:
+        if per_split[row["split"]] >= args.max_stills.get(row["split"], 0):
+            continue
+        per_split[row["split"]] += 1
+        img = cv2.imread(str(args.crops / row["path"]))
+        frames = [_jitter(img, rng) for _ in range(WINDOW)]
+        x = fx(frames)
+        label = int(row["label"])
+        light = 0 if label == CIVILIAN else IGNORE
+        add(row["split"], x, np.ones(WINDOW, np.float32), label, light, 0.5, "still", row["path"])
+
+
+def _jitter(img: np.ndarray, rng: random.Random) -> np.ndarray:
+    """Small per-frame shift, brightness and noise change of a still crop."""
+    h, w = img.shape[:2]
+    dx, dy = rng.randint(-max(1, w // 30), max(1, w // 30)), rng.randint(-max(1, h // 30), max(1, h // 30))
+    mat = np.float32([[1, 0, dx], [0, 1, dy]])
+    out = cv2.warpAffine(img, mat, (w, h), borderMode=cv2.BORDER_REPLICATE).astype(np.float32)
+    out = out * rng.uniform(0.9, 1.1) + np.random.normal(0, 2.0, out.shape)
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+
+def main() -> None:
+    """Parse arguments and run the requested stage."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("stage", choices=["extract", "assemble"])
+    parser.add_argument("--data", type=Path, required=True)
+    parser.add_argument("--tracks", type=Path, required=True)
+    parser.add_argument("--features", type=Path, required=True)
+    parser.add_argument("--student", type=Path, required=True)
+    parser.add_argument("--crops", type=Path)
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("--max-tracks-per-frame", type=int, default=12)
+    parser.add_argument("--em-stride", type=int, default=2)
+    parser.add_argument("--civ-stride", type=int, default=8)
+    parser.add_argument("--min-valid", type=int, default=8)
+    parser.add_argument("--unmatched-weight", type=float, default=0.3)
+    parser.add_argument("--intersection-keep", type=float, default=0.5)
+    parser.add_argument("--stills", action="store_true")
+    args = parser.parse_args()
+    args.max_stills = {"train": 6000, "valid": 1500, "test": 1500}
+    if args.stage == "extract":
+        extract(args)
+    else:
+        assemble(args)
+
+
+if __name__ == "__main__":
+    main()

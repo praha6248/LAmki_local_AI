@@ -1,0 +1,7 @@
+# Native Linux: iGPU (/dev/dri) + NPU (/dev/accel). Intel GPU/NPU drivers must be installed on the host.
+# Remove the /dev/accel line if the machine has no NPU.
+services:
+  evd:
+    devices:
+      - /dev/dri:/dev/dri
+      - /dev/accel:/dev/accel
