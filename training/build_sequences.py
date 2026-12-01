@@ -19,7 +19,9 @@ Stage ``assemble``: tracks are labelled and cut into windows.
   labelled from their per-frame ground truth: a track takes the CARLA actor it
   overlaps most (IoU >= 0.3); an emergency actor gives the vehicle type and,
   per window, the light label (``lights_active`` in >= 75 % of the annotated
-  frames -> 1, in none -> 0, otherwise ignored). CARLA train and valid clips
+  frames -> 1, in none -> 0, otherwise ignored). Light-on windows of clips whose
+  rendered beacons are hardly visible (``carla_beacon_visibility`` below
+  ``CARLA_MIN_BEACON``) are ignored as well. CARLA train and valid clips
   go to the ``train`` split only (source ``carla``); CARLA test clips stay out
   for ``training/evaluate_carla.py``, and model selection stays on real valid.
 """
@@ -47,6 +49,25 @@ from training.prepare_crops import expand_crop
 TARGET_FPS = 15.0
 SOURCE_IDS = {"matched": 0, "unmatched": 1, "intersection": 2, "still": 3, "carla": 4}
 CARLA_TYPES = {"policja": 0, "straz_pozarna": 1, "karetki": 2}
+CARLA_MIN_BEACON = 0.003     # 90th percentile of lit beacon pixels / vehicle box area
+
+
+def carla_beacon_visibility(jsonl: Path) -> float | None:
+    """90th percentile of lit beacon pixels relative to the box area of the active emergency vehicle.
+
+    ``beacon_px`` comes from the generator (blue / red lit pixels on the clean
+    render). Vehicles narrower than 40 px are skipped. ``None`` if the clip has
+    no such frame (e.g. lights off).
+    """
+    rel = []
+    for line in jsonl.read_text().splitlines():
+        for o in json.loads(line)["objects"]:
+            if o.get("emergency") and o.get("lights_active") and "beacon_px" in o:
+                x1, y1, x2, y2 = o["xyxy_norm"]
+                w, h = (x2 - x1) * 1280, (y2 - y1) * 720      # CARLA clips are rendered at 1280x720
+                if w >= 40:
+                    rel.append(o["beacon_px"] / max(w * h, 1.0))
+    return float(np.percentile(rel, 90)) if rel else None
 
 
 def load_student(path: Path, device: torch.device) -> StudentNet:
@@ -311,6 +332,8 @@ def add_carla(args: argparse.Namespace, add) -> None:
         z = np.load(feat_file)
         step = int(z["step"])
         labelled = label_carla(meta, args.carla_root)
+        vis = carla_beacon_visibility(args.carla_root / meta["frame_annotations"])
+        weak = vis is not None and vis < CARLA_MIN_BEACON
         for tid in np.unique(z["ids"]):
             if int(tid) not in labelled:
                 continue
@@ -321,6 +344,8 @@ def add_carla(args: argparse.Namespace, add) -> None:
             stride = args.em_stride if vt != CIVILIAN else args.civ_stride
             for x, m, f0, f1 in windows_for_track(tr, step, stride, args.min_valid, args.window):
                 yl = 0 if vt == CIVILIAN else carla_window_light(lights, f0, f1)
+                if weak and yl == 1:
+                    yl = IGNORE              # lights on in the simulator but not visible in the render
                 add("train", x, m, vt, yl, args.carla_weight, "carla", meta["id"])
 
 
