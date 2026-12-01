@@ -2,8 +2,84 @@
 name = "ev-pipeline"
 version = "0.1.0"
 description = "Real-time emergency vehicle detection pipeline"
-requires-python = ">=3.10"
-dependencies = ["numpy", "opencv-python", "openvino", "ultralytics", "lap"]
+requires-python = ">=3.11,<3.14"
+
+# Runtime: pipeline CLI + desktop app. Torch comes from the `cpu`/`cuda`
+# extra so that torch and torchvision always come from the SAME index
+# (mismatched builds fail with "torchvision::nms does not exist").
+dependencies = [
+    # 2.4.x is the last line that still ships cp311 wheels
+    "numpy==2.4.6",
+    "opencv-python==5.1.0.95",
+    "openvino==2026.5.0",
+    # ByteTrack implementation
+    "ultralytics==8.4.224",
+    "lap==0.5.14",
+    "PySide6==6.12.1",
+]
+
+[project.optional-dependencies]
+# Torch flavour — pick exactly one (they are declared as conflicting below).
+cpu = [
+    "torch==2.11.0",
+    "torchvision==0.26.0",
+]
+cuda = [
+    "torch==2.11.0",
+    "torchvision==0.26.0",
+]
+
+# Tests
+dev = [
+    "pytest==8.4.2",
+]
+
+# Training / quantisation / export stack
+train = [
+    "timm==1.0.31",
+    "nncf==3.5.0",
+    "scikit-learn==1.9.1",
+    "PyYAML==6.0.4",
+    "onnx==1.23.2",
+    "transformers==5.24.1",
+]
+
+# --- uv -----------------------------------------------------------------
+# Three installs:
+#   uv sync --extra cpu                  # runtime: pipeline + app (CPU torch)
+#   uv sync --extra cpu --extra dev      # runtime + pytest
+#   uv sync --extra cuda --extra train   # training (CUDA 12.8 torch)
+
+[tool.uv]
+# The repo is run in place (`python -m ev_pipeline`), not installed as a
+# package, so uv only manages the environment.
+package = false
+
+# cpu and cuda provide the same packages from different indexes, so uv must
+# resolve them separately instead of merging them into one lock entry.
+conflicts = [
+    [{ extra = "cpu" }, { extra = "cuda" }],
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cpu", extra = "cpu" },
+    { index = "pytorch-cu128", extra = "cuda" },
+]
+torchvision = [
+    { index = "pytorch-cpu", extra = "cpu" },
+    { index = "pytorch-cu128", extra = "cuda" },
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

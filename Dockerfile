@@ -28,11 +28,16 @@ RUN apt-get update \
 
 WORKDIR /app
 
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# uv installs from pyproject.toml + uv.lock (reproducible, no requirements.txt)
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+
+# dependency layer only: rebuilt when the lock changes, not on every code edit
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --extra cpu
 
 COPY ev_pipeline ./ev_pipeline
 
+ENV PATH="/app/.venv/bin:$PATH"
 USER 1000:1000
 
 ENTRYPOINT ["python", "-m", "ev_pipeline"]
