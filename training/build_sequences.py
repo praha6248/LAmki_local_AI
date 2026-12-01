@@ -1,24 +1,19 @@
-"""Turn vehicle tracks into labelled 16-frame windows for the temporal model.
+"""Turn vehicle tracks into labelled windows for the temporal model.
 
 Stage ``extract``: for every tracked video the frames are decoded at about
 15 FPS, every track box is cropped and described by the student embedding
-(path A) and the six flash features (path B).
+(path A) and the photometric flash features (path B, 6-D or 12-D extended with
+per-track rolling roof brightness baseline).
 
 Stage ``assemble``: tracks are labelled and cut into windows.
 
 * A track that overlaps a manually annotated box (IoU >= 0.3) gets the vehicle
   type of the annotation. Track fragments that continue it (ByteTrack id
   switches) inherit the label.
-* The light state comes from the flashing / no-flash intervals and phase
-  sequences, otherwise from the clip-level ``sygnaly_pojazdu=active`` flag or
-  the manual clip labels (``labels/light_state_long.csv``);
-  everything else is ``IGNORE`` for the light head.
-* Other tracks in emergency clips are treated as civilian with lights off,
-  with a low sample weight, because the annotation covers selected vehicles
-  only.
-* Tracks in intersection videos are civilian with lights off.
-* Still crops are turned into 16-frame pseudo-sequences with per-frame
-  photometric jitter; they mainly train the type head.
+* Only blue/red ``emergency_light == "flashing"`` intervals count as positive
+  light labels by default; amber ``warning_light`` beacons (tow trucks, roadwork
+  and snowploughs) become hard light negatives unless ``--include-warning-lights``
+  is passed.
 """
 
 from __future__ import annotations
@@ -27,7 +22,7 @@ import argparse
 import csv
 import json
 import random
-from collections import defaultdict
+from collections import defaultdict, deque
 from pathlib import Path
 
 import cv2
@@ -36,7 +31,7 @@ import torch
 
 from ev_pipeline.edge import WINDOW
 from ev_pipeline.flash import FlashAnalyzer
-from ev_pipeline.labels import CIVILIAN, IGNORE, VIDEO_CLASS_MAP
+from ev_pipeline.labels import CIVILIAN, IGNORE, VIDEO_CLASS_MAP, WARNING_VIDEO_CLASSES
 from ev_pipeline.models.student import StudentNet
 from training.common import preprocess_batch
 from training.prepare_crops import expand_crop
@@ -48,7 +43,12 @@ SOURCE_IDS = {"matched": 0, "unmatched": 1, "intersection": 2, "still": 3}
 def load_student(path: Path, device: torch.device) -> StudentNet:
     """Load the trained student checkpoint in eval mode."""
     ckpt = torch.load(path, map_location="cpu", weights_only=False)
-    model = StudentNet(ckpt["backbone"], teacher_dim=ckpt["teacher_dim"], pretrained=False)
+    model = StudentNet(
+        ckpt["backbone"],
+        teacher_dim=ckpt["teacher_dim"],
+        pretrained=False,
+        subcenters=int(ckpt.get("subcenters", 1)),
+    )
     model.load_state_dict(ckpt["state_dict"])
     return model.to(device).eval()
 
@@ -56,30 +56,50 @@ def load_student(path: Path, device: torch.device) -> StudentNet:
 class FeatureExtractor:
     """Batched embedding + flash feature extraction for crops."""
 
-    def __init__(self, student: StudentNet, device: torch.device) -> None:
+    def __init__(self, student: StudentNet, device: torch.device, extended_flash: bool = False) -> None:
         """Wrap the student and the flash analyser."""
-        self.student, self.device, self.flash = student, device, FlashAnalyzer()
+        self.student = student
+        self.device = device
+        self.flash = FlashAnalyzer(extended=extended_flash)
+
+    @property
+    def out_dim(self) -> int:
+        """Total per-frame feature dimensionality."""
+        return self.student.embed_dim + self.flash.num_features
 
     @torch.no_grad()
-    def __call__(self, crops: list[np.ndarray]) -> np.ndarray:
-        """Return ``(N, 134)`` features for BGR crops."""
+    def __call__(self, crops: list[np.ndarray], track_ids: list[int] | None = None) -> np.ndarray:
+        """Return ``(N, embed_dim + flash_dim)`` features for BGR crops."""
         if not crops:
-            return np.zeros((0, self.student.embed_dim + 6), dtype=np.float32)
+            return np.zeros((0, self.out_dim), dtype=np.float32)
         out = []
+        use_amp = self.device.type == "cuda"
         for i in range(0, len(crops), 128):
             batch = torch.from_numpy(preprocess_batch(crops[i : i + 128])).to(self.device)
-            with torch.autocast("cuda", dtype=torch.bfloat16):
+            with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=use_amp):
                 emb = self.student(batch)["embedding"].float().cpu().numpy()
             out.append(emb)
         emb = np.concatenate(out)
-        flash = np.stack([self.flash(c) for c in crops])
+        if track_ids is None:
+            flash = np.stack([self.flash(c) for c in crops])
+        else:
+            levels: dict[int, deque[float]] = defaultdict(lambda: deque(maxlen=20))
+            flash_rows = []
+            for crop, tid in zip(crops, track_ids):
+                hist = levels[tid]
+                ref = float(np.median(hist)) if hist else None
+                f, _, med = self.flash.analyze_with_level(crop, ref_value=ref)
+                if med > 0:
+                    hist.append(med)
+                flash_rows.append(f)
+            flash = np.stack(flash_rows)
         return np.concatenate([emb, flash], axis=1).astype(np.float32)
 
 
 def extract(args: argparse.Namespace) -> None:
     """Compute per-frame features of every track in every video."""
-    device = torch.device("cuda")
-    fx = FeatureExtractor(load_student(args.student, device), device)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    fx = FeatureExtractor(load_student(args.student, device), device, extended_flash=args.extended_flash)
     args.features.mkdir(parents=True, exist_ok=True)
     for track_file in sorted(args.tracks.glob("*.json")):
         target = args.features / f"{track_file.stem}.npz"
@@ -109,9 +129,16 @@ def extract(args: argparse.Namespace) -> None:
                 boxes.append(obj["box"])
                 crops.append(crop)
         cap.release()
-        feats = fx(crops)
-        np.savez_compressed(target, ids=np.array(ids, np.int32), frames=np.array(frames, np.int32), boxes=np.array(boxes, np.float32).reshape(-1, 4), feats=feats.astype(np.float16), step=step)
-        print(f"{track_file.stem}: {len(ids)} crops", flush=True)
+        feats = fx(crops, track_ids=ids)
+        np.savez_compressed(
+            target,
+            ids=np.array(ids, np.int32),
+            frames=np.array(frames, np.int32),
+            boxes=np.array(boxes, np.float32).reshape(-1, 4),
+            feats=feats.astype(np.float16),
+            step=step,
+        )
+        print(f"{track_file.stem}: {len(ids)} crops ({feats.shape[1]} dims)", flush=True)
 
 
 def iou(a, b) -> float:
@@ -123,26 +150,32 @@ def iou(a, b) -> float:
     return inter / union if union > 0 else 0.0
 
 
-def load_light_intervals(data: Path, labels: Path = Path("labels/light_state_long.csv")) -> tuple[dict, dict]:
-    """Return per-clip ``[(start, end, state)]`` intervals and the clip-level light state.
-
-    The clip-level state (``{clip: 1 lights on, 0 lights off}``) comes from
-    ``sygnaly_pojazdu=active`` in the manifest and from the manual labels of
-    ``training/label_lights.py`` (``active`` / ``inactive``; ``mixed`` and
-    ``unclear`` stay unknown). It is used only where no interval covers a window.
-    """
+def load_light_intervals(
+    data: Path,
+    labels: Path = Path("labels/light_state_long.csv"),
+    include_warning_lights: bool = False,
+) -> tuple[dict, dict]:
+    """Return per-clip ``[(start, end, state)]`` intervals and the clip-level light state."""
     intervals: dict[str, list[tuple[float, float, int]]] = defaultdict(list)
     for line in (data / "lampa/wideo/dlugie/okna_wideo.jsonl").read_text().splitlines():
         e = json.loads(line)
-        if "flashing" in (e["emergency_light"], e["warning_light"]):
+        if e["emergency_light"] == "flashing":
             intervals[e["clip_id"]].append((e["start_s"], e["end_s"], 1))
-        elif e["emergency_light"] == "no_flash_visible":
+        elif include_warning_lights and e["warning_light"] == "flashing":
+            intervals[e["clip_id"]].append((e["start_s"], e["end_s"], 1))
+        elif e["emergency_light"] == "no_flash_visible" or (not include_warning_lights and e["warning_light"] == "flashing"):
             intervals[e["clip_id"]].append((e["start_s"], e["end_s"], 0))
     for line in (data / "lampa/wideo/dlugie/sekwencje_migania.jsonl").read_text().splitlines():
         e = json.loads(line)
         intervals[e["id"]].append((e["start_s"], e["end_s"], 1 if e["state"] == "flashing" else 0))
     with open(data / "wideo/dlugie/manifest.csv", newline="") as fh:
-        active = {r["id"]: 1 for r in csv.DictReader(fh) if r["sygnaly_pojazdu"] == "active"}
+        active = {}
+        for r in csv.DictReader(fh):
+            if r["sygnaly_pojazdu"] == "active":
+                if not include_warning_lights and r.get("klasa") in WARNING_VIDEO_CLASSES:
+                    active[r["id"]] = 0
+                else:
+                    active[r["id"]] = 1
     if labels.exists():
         with open(labels, newline="") as fh:
             for r in csv.DictReader(fh):
@@ -163,7 +196,7 @@ def window_light(clip: str, t0: float, t1: float, intervals: dict, active: dict)
     return active.get(clip, IGNORE)
 
 
-def link_fragments(tracks: dict[int, dict], labelled: dict[int, int], max_gap: int) -> dict[int, int]:
+def link_fragments(tracks: dict[int, dict], labelled: dict[int, tuple[int, bool]], max_gap: int) -> dict[int, tuple[int, bool]]:
     """Propagate labels to track fragments that continue a labelled track."""
     changed = True
     while changed:
@@ -204,26 +237,23 @@ def load_annotations(data: Path) -> dict[str, list[dict]]:
     return annotations
 
 
-def label_video(meta: dict, annotations: dict[str, list[dict]]) -> dict[int, int]:
-    """Assign vehicle types to the tracks of one video.
-
-    A track is labelled when it overlaps an annotated box (IoU >= 0.3, +-2
-    frames); fragments continuing a labelled track inherit its label.
-    """
+def label_video(meta: dict, annotations: dict[str, list[dict]]) -> dict[int, tuple[int, bool]]:
+    """Assign ``(vehicle_type, is_amber_warning)`` to the tracks of one video."""
     fps, clip = meta["fps"], meta["id"]
     tracks = raw_tracks(meta)
     by_frame = {e["f"]: e["objs"] for e in meta["frames"]}
-    votes: dict[int, list[int]] = defaultdict(list)
+    votes: dict[int, list[tuple[int, bool]]] = defaultdict(list)
     for ann in annotations.get(clip, []):
         f = int(round(ann["timestamp_s"] * fps))
         cands = [o for df in (0, -1, 1, -2, 2) for o in by_frame.get(f + df, [])]
         for obj in ann["objects"]:
-            vt = VIDEO_CLASS_MAP.get(obj["class"])
+            cls_name = obj["class"]
+            vt = VIDEO_CLASS_MAP.get(cls_name)
             if vt is None or not cands:
                 continue
             best = max(cands, key=lambda o: iou(o["box"], obj["xyxy_norm"]))
             if iou(best["box"], obj["xyxy_norm"]) >= 0.3:
-                votes[best["id"]].append(vt)
+                votes[best["id"]].append((vt, cls_name in WARNING_VIDEO_CLASSES))
     labelled = {tid: max(set(v), key=v.count) for tid, v in votes.items()}
     return link_fragments(tracks, labelled, max_gap=int(fps))
 
@@ -254,9 +284,10 @@ def windows_for_track(tr: dict, step: int, stride: int, min_valid: int, window: 
 def assemble(args: argparse.Namespace) -> None:
     """Label tracks, cut windows and write one ``.npz`` file per split."""
     rng = random.Random(0)
-    intervals, active = load_light_intervals(args.data)
+    intervals, active = load_light_intervals(args.data, include_warning_lights=args.include_warning_lights)
     annotations = load_annotations(args.data)
     out: dict[str, dict[str, list]] = defaultdict(lambda: defaultdict(list))
+    feat_dim: int | None = None
 
     def add(split, x, m, yt, yl, w, src, clip):
         d = out[split]
@@ -271,13 +302,19 @@ def assemble(args: argparse.Namespace) -> None:
     for feat_file in sorted(args.features.glob("*.npz")):
         meta = json.loads((args.tracks / f"{feat_file.stem}.json").read_text())
         z = np.load(feat_file)
+        if feat_dim is None and z["feats"].ndim == 2 and len(z["feats"]):
+            feat_dim = int(z["feats"].shape[1])
         step, fps, clip, split = int(z["step"]), meta["fps"], meta["id"], meta["split"]
         intersection = meta["klasa"] == "sygnalizacja_swietlna"
         tracks: dict[int, dict] = {}
         for tid in np.unique(z["ids"]):
             sel = np.where(z["ids"] == tid)[0]
             order = sel[np.argsort(z["frames"][sel])]
-            tracks[int(tid)] = {"frames": z["frames"][order].tolist(), "boxes": z["boxes"][order].tolist(), "feats": z["feats"][order].astype(np.float32)}
+            tracks[int(tid)] = {
+                "frames": z["frames"][order].tolist(),
+                "boxes": z["boxes"][order].tolist(),
+                "feats": z["feats"][order].astype(np.float32),
+            }
         labelled = {} if intersection else label_video(meta, annotations)
         for tid, tr in tracks.items():
             if intersection:
@@ -288,8 +325,12 @@ def assemble(args: argparse.Namespace) -> None:
                 src, stride = "unmatched", args.civ_stride
             for x, m, f0, f1 in windows_for_track(tr, step, stride, args.min_valid, args.window):
                 if src == "matched":
-                    yl = window_light(clip, f0 / fps, (f1 + 1) / fps, intervals, active)
-                    add(split, x, m, labelled[tid], yl, 1.0, src, clip)
+                    vt, amber_only = labelled[tid]
+                    if amber_only and not args.include_warning_lights:
+                        yl = 0
+                    else:
+                        yl = window_light(clip, f0 / fps, (f1 + 1) / fps, intervals, active)
+                    add(split, x, m, vt, yl, 1.0, src, clip)
                 elif src == "unmatched":
                     add(split, x, m, CIVILIAN, 0, args.unmatched_weight, src, clip)
                 else:
@@ -297,35 +338,42 @@ def assemble(args: argparse.Namespace) -> None:
                         add(split, x, m, CIVILIAN, 0, 1.0, src, clip)
 
     if args.stills:
-        add_stills(args, add)
+        use_ext = args.extended_flash or (feat_dim == 140)
+        add_stills(args, add, extended_flash=use_ext)
     args.out.mkdir(parents=True, exist_ok=True)
     for split, d in out.items():
         arrays = {k: np.stack(v) if k in ("x", "m") else np.array(v) for k, v in d.items()}
         np.savez(args.out / f"{split}.npz", **arrays)
         src = arrays["src"]
-        print(split, {name: int((src == i).sum()) for name, i in SOURCE_IDS.items()},
-              "light+", int((arrays["light"] == 1).sum()), "light-", int((arrays["light"] == 0).sum()),
-              "types", np.bincount(arrays["type"][arrays["type"] >= 0], minlength=5).tolist())
+        print(
+            split,
+            {name: int((src == i).sum()) for name, i in SOURCE_IDS.items()},
+            "light+",
+            int((arrays["light"] == 1).sum()),
+            "light-",
+            int((arrays["light"] == 0).sum()),
+            "types",
+            np.bincount(arrays["type"][arrays["type"] >= 0], minlength=5).tolist(),
+        )
 
 
-def add_stills(args: argparse.Namespace, add) -> None:
-    """Create 16-frame pseudo-sequences from still crops with per-frame jitter."""
-    device = torch.device("cuda")
-    fx = FeatureExtractor(load_student(args.student, device), device)
+def add_stills(args: argparse.Namespace, add, extended_flash: bool = False) -> None:
+    """Create pseudo-sequences from still crops with per-frame jitter."""
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    fx = FeatureExtractor(load_student(args.student, device), device, extended_flash=extended_flash)
     rng = random.Random(1)
     with open(args.crops / "crops.csv", newline="") as fh:
         rows = [r for r in csv.DictReader(fh) if r["source"] != "video"]
     rng.shuffle(rows)
-    per_split = defaultdict(int)
+    per_split: dict[str, int] = defaultdict(int)
     for row in rows:
         if per_split[row["split"]] >= args.max_stills.get(row["split"], 0):
             continue
         per_split[row["split"]] += 1
         img = cv2.imread(str(args.crops / row["path"]))
         frames = [_jitter(img, rng) for _ in range(args.window)]
-        x = fx(frames)
+        x = fx(frames, track_ids=[0] * args.window)
         label = int(row["label"])
-        # A still has no on/off alternation, so "flashing lights" is 0 by construction (optional).
         light = 0 if label == CIVILIAN or args.still_light_neg else IGNORE
         add(row["split"], x, np.ones(args.window, np.float32), label, light, 0.5, "still", row["path"])
 
@@ -353,12 +401,14 @@ def main() -> None:
     parser.add_argument("--max-tracks-per-frame", type=int, default=12)
     parser.add_argument("--em-stride", type=int, default=2)
     parser.add_argument("--civ-stride", type=int, default=8)
-    parser.add_argument("--min-valid", type=int, default=8)
+    parser.add_argument("--min-valid", type=int, default=6)
     parser.add_argument("--unmatched-weight", type=float, default=0.3)
     parser.add_argument("--intersection-keep", type=float, default=0.5)
     parser.add_argument("--stills", action="store_true")
     parser.add_argument("--window", type=int, default=WINDOW, help="samples per window (at about 15 FPS)")
     parser.add_argument("--still-light-neg", action="store_true", help="label emergency stills as lights not flashing")
+    parser.add_argument("--extended-flash", action="store_true", help="extract 12-D flash features (blown halo + L/R halves)")
+    parser.add_argument("--include-warning-lights", action="store_true", help="treat amber warning lights as positive")
     args = parser.parse_args()
     args.max_stills = {"train": 6000, "valid": 1500, "test": 1500}
     if args.stage == "extract":

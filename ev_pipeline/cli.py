@@ -31,7 +31,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--prefetch", type=int, default=8, help="number of frames decoded ahead")
     parser.add_argument("--variant", default="A", choices=["A"], help=argparse.SUPPRESS)
     parser.add_argument("--models-dir", type=Path, default=Path("models"), help="directory with the OpenVINO models")
-    parser.add_argument("--temporal", default="tcn", choices=["tcn", "tcn_lab"], help=argparse.SUPPRESS)
+    parser.add_argument("--temporal", default="tcn", choices=["tcn", "tcn_lab", "tcn2"], help=argparse.SUPPRESS)
     parser.add_argument("--detector-device", default="GPU,CPU", help="OpenVINO device priority of YOLO11n")
     parser.add_argument("--embed-device", default="NPU,GPU,CPU", help="OpenVINO device priority of the embedding network")
     parser.add_argument("--detect-every", type=int, default=1, help="run the detector every N frames (default: 1)")

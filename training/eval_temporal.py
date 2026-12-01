@@ -18,7 +18,7 @@ def main() -> None:
     parser.add_argument("--split", default="valid")
     parser.add_argument("ckpts", nargs="+", type=Path)
     args = parser.parse_args()
-    device = torch.device("cuda")
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     d = load_split(args.seq / f"{args.split}.npz")
     for c in args.ckpts:
         m = evaluate(predict(build_temporal_from(c, device), d, device), d)

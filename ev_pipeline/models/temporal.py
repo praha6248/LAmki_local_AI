@@ -1,8 +1,23 @@
-"""Masked temporal convolutional network for vehicle type and warning-light state."""
+"""Temporal decision models over a fixed-length window of one track.
+
+Every frame contributes the visual embedding (path A) concatenated with the
+photometric flash features (path B). Three encoders are provided:
+
+* :class:`TemporalTCN` - single-stream dilated 1D CNN (legacy checkpoint compatible);
+* :class:`TemporalTwoStreamTCN` (``tcn2``) - disentangled architecture where the
+  vehicle-type head reads the visual embedding while the light-state head sees
+  only dynamic / photometric signals (eliminating the static appearance shortcut
+  behind high frozen-window FPR);
+* :class:`TemporalGRU` - bidirectional GRU baseline.
+
+All models support post-hoc temperature scaling baked into the forward logits
+so OpenVINO exports preserve calibrated probabilities at zero runtime cost.
+"""
 
 from __future__ import annotations
 
 import torch
+import torch.nn.functional as F
 from torch import nn
 
 from ..edge import WINDOW
@@ -44,18 +59,30 @@ class _Heads(nn.Module):
 
 
 class _Base(nn.Module):
-    """Shared input normalisation and output assembly."""
+    """Shared input normalisation and temperature scaling."""
 
     def __init__(self, in_dim: int) -> None:
-        """Register normalisation buffers for the per-frame features."""
+        """Register normalisation and calibration buffers."""
         super().__init__()
+        self.in_dim = in_dim
         self.register_buffer("feat_mean", torch.zeros(in_dim))
         self.register_buffer("feat_std", torch.ones(in_dim))
+        self.register_buffer("temp_type", torch.ones(1), persistent=False)
+        self.register_buffer("temp_light", torch.ones(1), persistent=False)
 
     def set_normalization(self, mean: torch.Tensor, std: torch.Tensor) -> None:
         """Store feature statistics computed on the training set."""
         self.feat_mean.copy_(mean)
         self.feat_std.copy_(std.clamp_min(1e-4))
+
+    def set_temperature(self, temp_type: float = 1.0, temp_light: float = 1.0) -> None:
+        """Set post-hoc logit calibration temperatures."""
+        self.temp_type.fill_(max(float(temp_type), 0.05))
+        self.temp_light.fill_(max(float(temp_light), 0.05))
+
+    def scale_logits(self, type_logits: torch.Tensor, light_logit: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Apply calibration temperatures to both output heads."""
+        return type_logits / self.temp_type, light_logit / self.temp_light
 
     def normalize(self, x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
         """Standardise features and zero frames that are missing."""
@@ -65,7 +92,13 @@ class _Base(nn.Module):
 class TemporalTCN(_Base):
     """Dilated residual 1D CNN with temporal attention and two heads."""
 
-    def __init__(self, in_dim: int = FRAME_DIM, width: int = 128, dilations: tuple[int, ...] = (1, 2, 4), num_types: int = len(VEHICLE_TYPES)) -> None:
+    def __init__(
+        self,
+        in_dim: int = FRAME_DIM,
+        width: int = 128,
+        dilations: tuple[int, ...] = (1, 2, 4),
+        num_types: int = len(VEHICLE_TYPES),
+    ) -> None:
         """Build the convolutional encoder."""
         super().__init__(in_dim)
         # Extra channel: the validity mask itself, so the network knows which frames are padding.
@@ -91,25 +124,178 @@ class TemporalTCN(_Base):
         xt = x.transpose(1, 2)
         h = self.proj(torch.cat([xt, mask.unsqueeze(1)], dim=1))
         d = self.diff(xt)
-        h = h + nn.functional.pad(d, (1, 0))
+        h = h + F.pad(d, (1, 0))
         for block in self.blocks:
             h = h + block(h)
         h = h.transpose(1, 2)
         ctx, weights = self.attention(h, mask)
         type_logits, light_logit = self.heads(ctx)
+        type_logits, light_logit = self.scale_logits(type_logits, light_logit)
         return type_logits, light_logit, weights
 
 
-def build_temporal(kind: str, **kwargs) -> TemporalTCN:
-    """Create the TCN architecture used by tcn_lab and training candidates."""
-    if kind != "tcn":
-        raise ValueError(f"unknown temporal model: {kind}")
-    return TemporalTCN(**kwargs)
+class TemporalTwoStreamTCN(_Base):
+    """Disentangled appearance + dynamic-flicker temporal CNN (``tcn2``).
+
+    * **Type branch**: pools standardised visual embeddings ``x[..., :embed_dim]``
+      with masked temporal attention to classify the vehicle type.
+    * **Light branch**: never sees the static vehicle embedding. Instead it
+      operates on photometric features ``f_t``, masked finite differences
+      ``(f_t - f_{t-1}) * m_t * m_{t-1}``, demeaned fluctuations ``f_t - mean(f)``,
+      and frame-to-frame cosine shifts of the raw embedding
+      ``(1 - cos(e_t, e_{t-1})) * m_t * m_{t-1}``. When frames are static
+      (parked or lights-off emergency vehicle), all temporal delta channels
+      vanish identically instead of leaking vehicle appearance into ``P(light)``.
+    """
+
+    def __init__(
+        self,
+        in_dim: int = FRAME_DIM,
+        embed_dim: int = EMBED_DIM,
+        width: int = 128,
+        dilations: tuple[int, ...] = (1, 2, 4),
+        num_types: int = len(VEHICLE_TYPES),
+    ) -> None:
+        """Build separate appearance and dynamic-light streams."""
+        super().__init__(in_dim)
+        if in_dim <= embed_dim:
+            raise ValueError(f"in_dim ({in_dim}) must exceed embed_dim ({embed_dim})")
+        self.embed_dim = embed_dim
+        self.flash_dim = in_dim - embed_dim
+
+        # Stream 1: visual vehicle-type stream.
+        self.type_proj = nn.Sequential(nn.Linear(embed_dim, width), nn.LayerNorm(width), nn.GELU())
+        self.type_att = TemporalAttention(width)
+        self.type_head = nn.Sequential(
+            nn.Linear(width, width),
+            nn.GELU(),
+            nn.Dropout(0.2),
+            nn.Linear(width, num_types),
+        )
+
+        # Stream 2: dynamic light-flicker TCN stream (3 * flash_dim + emb_delta + mask).
+        dyn_in = 3 * self.flash_dim + 2
+        self.light_proj = nn.Conv1d(dyn_in, width, 1)
+        self.light_blocks = nn.ModuleList(
+            nn.Sequential(
+                nn.Conv1d(width, width, 3, padding=d, dilation=d),
+                nn.BatchNorm1d(width),
+                nn.GELU(),
+                nn.Dropout(0.1),
+                nn.Conv1d(width, width, 1),
+            )
+            for d in dilations
+        )
+        self.light_att = TemporalAttention(width)
+        self.light_head = nn.Sequential(
+            nn.Linear(width, width),
+            nn.GELU(),
+            nn.Dropout(0.2),
+            nn.Linear(width, 1),
+        )
+
+    def _dynamic_features(self, x_raw: torch.Tensor, x_norm: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+        """Construct strictly photometric + temporal-variation channels ``(B, C_dyn, T)``."""
+        m = (mask >= 0.5).to(x_norm.dtype)
+        pair_m = m[:, 1:] * m[:, :-1]  # 1 only where two consecutive slots are both valid
+
+        f = x_norm[..., self.embed_dim :] * m.unsqueeze(-1)
+        df = torch.zeros_like(f)
+        df[:, 1:] = (f[:, 1:] - f[:, :-1]) * pair_m.unsqueeze(-1)
+
+        denom = m.sum(dim=1, keepdim=True).clamp_min(1.0).unsqueeze(-1)
+        f_mean = f.sum(dim=1, keepdim=True) / denom
+        f_centered = (f - f_mean) * m.unsqueeze(-1)
+
+        emb_raw = F.normalize(x_raw[..., : self.embed_dim], dim=-1, eps=1e-6)
+        cos_step = (emb_raw[:, 1:] * emb_raw[:, :-1]).sum(dim=-1)
+        emb_delta = torch.zeros_like(m)
+        emb_delta[:, 1:] = (1.0 - cos_step).clamp_min(0.0) * pair_m * 10.0
+
+        dyn = torch.cat([f, df, f_centered, emb_delta.unsqueeze(-1), m.unsqueeze(-1)], dim=-1)
+        return dyn.transpose(1, 2)
+
+    def forward(self, x: torch.Tensor, mask: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Return ``(type_logits, light_logit, light_attention)`` for ``x`` (B, T, D)."""
+        x_norm = self.normalize(x, mask)
+
+        # Appearance -> vehicle type
+        h_type = self.type_proj(x_norm[..., : self.embed_dim])
+        ctx_type, _ = self.type_att(h_type, mask)
+        type_logits = self.type_head(ctx_type)
+
+        # Dynamic photometry -> active lights
+        h_light = self.light_proj(self._dynamic_features(x, x_norm, mask))
+        for block in self.light_blocks:
+            h_light = h_light + block(h_light)
+        ctx_light, light_weights = self.light_att(h_light.transpose(1, 2), mask)
+        light_logit = self.light_head(ctx_light).squeeze(-1)
+
+        type_logits, light_logit = self.scale_logits(type_logits, light_logit)
+        return type_logits, light_logit, light_weights
 
 
-def from_checkpoint(ckpt: dict) -> TemporalTCN:
-    """Rebuild a temporal model from a training checkpoint (kind, width, weights)."""
+class TemporalGRU(_Base):
+    """Bidirectional GRU with temporal attention and two heads (comparison baseline)."""
+
+    def __init__(
+        self,
+        in_dim: int = FRAME_DIM,
+        hidden: int = 64,
+        num_types: int = len(VEHICLE_TYPES),
+    ) -> None:
+        """Build the recurrent encoder."""
+        super().__init__(in_dim)
+        self.proj = nn.Linear(in_dim + 1, hidden * 2)
+        self.gru = nn.GRU(hidden * 2, hidden, batch_first=True, bidirectional=True)
+        self.attention = TemporalAttention(hidden * 2)
+        self.heads = _Heads(hidden * 2, num_types)
+
+    def forward(self, x: torch.Tensor, mask: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Return ``(type_logits, light_logit, attention)`` for ``x`` (B, T, D)."""
+        x = self.normalize(x, mask)
+        h, _ = self.gru(torch.relu(self.proj(torch.cat([x, mask.unsqueeze(-1)], dim=-1))))
+        ctx, weights = self.attention(h, mask)
+        type_logits, light_logit = self.heads(ctx)
+        type_logits, light_logit = self.scale_logits(type_logits, light_logit)
+        return type_logits, light_logit, weights
+
+
+def build_temporal(kind: str, **kwargs) -> _Base:
+    """Create a temporal model by name (``tcn``, ``tcn2`` or ``gru``)."""
+    if kind == "tcn":
+        return TemporalTCN(**kwargs)
+    if kind == "tcn2":
+        return TemporalTwoStreamTCN(**kwargs)
+    if kind == "gru":
+        return TemporalGRU(**kwargs)
+    raise ValueError(f"unknown temporal model: {kind}")
+
+
+__all__ = [
+    "FRAME_DIM",
+    "WINDOW",
+    "TemporalTCN",
+    "TemporalTwoStreamTCN",
+    "TemporalGRU",
+    "build_temporal",
+    "from_checkpoint",
+]
+
+
+def from_checkpoint(ckpt: dict) -> _Base:
+    """Rebuild a temporal model from a training checkpoint (kind, width, dims, temperatures)."""
     kind, width = ckpt["kind"], ckpt.get("width", 128)
-    model = build_temporal(kind, width=width)
-    model.load_state_dict(ckpt["state_dict"])
+    in_dim = int(ckpt.get("in_dim", ckpt["state_dict"]["feat_mean"].numel()))
+    kwargs: dict = {"in_dim": in_dim}
+    if kind in ("tcn", "tcn2"):
+        kwargs["width"] = width
+        if kind == "tcn2":
+            kwargs["embed_dim"] = int(ckpt.get("embed_dim", EMBED_DIM))
+    else:
+        kwargs["hidden"] = width // 2
+    model = build_temporal(kind, **kwargs)
+    model.load_state_dict(ckpt["state_dict"], strict=False)
+    if "temp_type" in ckpt or "temp_light" in ckpt:
+        model.set_temperature(ckpt.get("temp_type", 1.0), ckpt.get("temp_light", 1.0))
     return model.eval()

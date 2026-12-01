@@ -28,6 +28,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 ENV QT_X11_NO_MITSHM=1
 
+COPY ev_pipeline ./ev_pipeline
 COPY src ./src
 COPY ev_pipeline ./ev_pipeline
 

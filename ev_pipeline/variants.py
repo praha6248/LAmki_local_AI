@@ -14,9 +14,9 @@ import numpy as np
 
 from .detection import Detection, clip_box
 from .edge import WINDOW
-from .flash import FlashAnalyzer
+from .flash import NUM_EXTENDED_FLASH_FEATURES, FlashAnalyzer
 from .labels import CIVILIAN, VEHICLE_TYPES
-from .ov_runtime import YoloDetector, compile_with_fallback
+from .ov_runtime import StudentEmbedder, YoloDetector, compile_with_fallback
 from .tracking import Track, VehicleTracker
 
 log = logging.getLogger(__name__)
@@ -33,7 +33,12 @@ def expand_box(box: tuple[int, int, int, int], size: tuple[int, int], margin: fl
     x1, y1, x2, y2 = box
     bw, bh = x2 - x1, y2 - y1
     h, w = size
-    return (max(0, int(x1 - bw * margin)), max(0, int(y1 - bh * margin)), min(w, int(x2 + bw * margin)), min(h, int(y2 + bh * margin)))
+    return (
+        max(0, int(x1 - bw * margin)),
+        max(0, int(y1 - bh * margin)),
+        min(w, int(x2 + bw * margin)),
+        min(h, int(y2 + bh * margin)),
+    )
 
 
 def letterbox_batch(crops: list[np.ndarray], size: int, batch: int | None = None) -> np.ndarray:
@@ -46,7 +51,9 @@ def letterbox_batch(crops: list[np.ndarray], size: int, batch: int | None = None
         nw, nh = max(1, round(w * s)), max(1, round(h * s))
         img = np.full((size, size, 3), 114, np.uint8)
         px, py = (size - nw) // 2, (size - nh) // 2
-        img[py : py + nh, px : px + nw] = cv2.resize(crop, (nw, nh), interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
+        img[py : py + nh, px : px + nw] = cv2.resize(
+            crop, (nw, nh), interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR
+        )
         out[i] = ((img[..., ::-1].astype(np.float32) - _MEAN) / _STD).transpose(2, 0, 1)
     return out
 
@@ -101,6 +108,7 @@ class EdgeConfig:
     min_samples: int | None = None  # defaults to half of the exported temporal window
     emergency_threshold: float = 0.85
     warning_lights_threshold: float = 0.55
+    buffer_ttl_s: float = 1.0  # keep track buffers alive across short ByteTrack occlusions
 
 
 
@@ -123,12 +131,14 @@ class _TrackBuffer:
     combined: _AlarmState = field(default_factory=_AlarmState)
     emergency: _AlarmState = field(default_factory=_AlarmState)
     warning_lights: _AlarmState = field(default_factory=_AlarmState)
+    roof_levels: deque = field(default_factory=lambda: deque(maxlen=20))
     score: float = 0.0
     vehicle_type: int = CIVILIAN
     p_emergency: float = 0.0
     p_light: float = 0.0
     assessed: bool = False
     updates: int = 0
+    last_seen: int = 0
     trace: deque = field(default_factory=lambda: deque(maxlen=90))
 
 
@@ -147,7 +157,11 @@ class _BaseEdgeDetector:
         self.timings: dict[str, float] = {}
         self.track_debug: dict[int, dict] = {}
         lamp_path = cfg.models_dir / "lamp_int8_openvino_model" / "best.xml"
-        self.lamp = YoloDetector(lamp_path, cfg.detector_device, conf=cfg.lamp_conf, classes=(0,)) if lamp_path.exists() else None
+        self.lamp = (
+            YoloDetector(lamp_path, cfg.detector_device, conf=cfg.lamp_conf, classes=(0,))
+            if lamp_path.exists()
+            else None
+        )
         self._lamp_cache: dict[int, tuple[int, tuple[float, float, float, float] | None]] = {}
 
     def _lamp_box(self, frame: np.ndarray, track: Track) -> tuple[int, int, int, int] | None:
@@ -169,9 +183,22 @@ class _BaseEdgeDetector:
             if roi.size:
                 boxes, _ = self.lamp(roi)
                 if len(boxes):
-                    bx = np.array([boxes[:, 0].min() + rx1, boxes[:, 1].min() + ry1, boxes[:, 2].max() + rx1, boxes[:, 3].max() + ry1], np.float32)
+                    bx = np.array(
+                        [
+                            boxes[:, 0].min() + rx1,
+                            boxes[:, 1].min() + ry1,
+                            boxes[:, 2].max() + rx1,
+                            boxes[:, 3].max() + ry1,
+                        ],
+                        np.float32,
+                    )
                     bw = max(1, x2 - x1)
-                    rel = ((bx[0] - x1) / bw, (bx[1] - y1) / max(1, bh), (bx[2] - x1) / bw, (bx[3] - y1) / max(1, bh))
+                    rel = (
+                        (bx[0] - x1) / bw,
+                        (bx[1] - y1) / max(1, bh),
+                        (bx[2] - x1) / bw,
+                        (bx[3] - y1) / max(1, bh),
+                    )
             cached = (self.frame_index, rel)
             self._lamp_cache[track.track_id] = cached
         rel = cached[1]
@@ -184,7 +211,7 @@ class _BaseEdgeDetector:
         """Reset all state for a new video."""
         self.fps = fps
         self.frame_index = 0
-        self.tracker = VehicleTracker(frame_rate=fps, detect_every=self.cfg.detect_every)
+        self.tracker = VehicleTracker(frame_rate=fps, detect_every=self.cfg.detect_every, keep_s=max(1.0, self.cfg.buffer_ttl_s))
         self._lamp_cache = {}
 
     def _tracks(self, frame: np.ndarray) -> list[Track]:
@@ -226,17 +253,25 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
         if not np.isfinite(cfg.sample_fps) or cfg.sample_fps <= 0:
             raise ValueError("sample_fps must be a positive, finite number")
         super().__init__(cfg)
-        self.embed, self.embed_device = compile_with_fallback(cfg.models_dir / "student_int8.xml", cfg.embed_device)
-        self.embed_req = self.embed.create_infer_request()
-        self.embed_size = int(self.embed.input(0).get_partial_shape()[2].get_length())
+        self.embedder = StudentEmbedder(
+            cfg.models_dir / "student_int8.xml",
+            cfg.embed_device,
+            static_batch=cfg.embed_batch,
+            max_batch=max(cfg.embed_batch, cfg.max_tracks),
+        )
+        self.embed_device = self.embedder.device
+        self.embed_size = self.embedder.size
         self.temporal, _ = compile_with_fallback(cfg.models_dir / f"temporal_{cfg.temporal}.xml", cfg.temporal_device)
         self.temporal_req = self.temporal.create_infer_request()
         # Window length is a property of the exported temporal model.
-        self.window = int(self.temporal.input(0).get_partial_shape()[1].get_length())
+        t_shape = self.temporal.input(0).get_partial_shape()
+        self.window = int(t_shape[1].get_length())
+        self.feat_dim = int(t_shape[2].get_length())
+        self.flash_dim = self.feat_dim - self.embedder.embed_dim
         self.min_samples = max(1, self.window // 2) if cfg.min_samples is None else cfg.min_samples
         if not 1 <= self.min_samples <= self.window:
             raise ValueError(f"min_samples must be between 1 and {self.window}")
-        self.flash = FlashAnalyzer()
+        self.flash = FlashAnalyzer(extended=(self.flash_dim == NUM_EXTENDED_FLASH_FEATURES))
         self.pool = ThreadPoolExecutor(max_workers=4)
         self.buffers: dict[int, _TrackBuffer] = {}
 
@@ -255,10 +290,10 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
         self._hysteresis(buf.emergency, buf.p_emergency, self.cfg.emergency_threshold, True)
         self._hysteresis(buf.warning_lights, buf.p_light, self.cfg.warning_lights_threshold, ready_to_alarm)
 
-    def _new_buffer(self) -> _TrackBuffer:
+    def _new_buffer(self, frame_idx: int = 0) -> _TrackBuffer:
         """Track buffer sized to the temporal window of the loaded model."""
         w = self.window
-        return _TrackBuffer(feats=deque(maxlen=w), masks=deque(maxlen=w), flash=deque(maxlen=w))
+        return _TrackBuffer(feats=deque(maxlen=w), masks=deque(maxlen=w), flash=deque(maxlen=w), last_seen=frame_idx)
 
     def start_video(self, fps: float) -> None:
         """Reset tracker and buffers."""
@@ -267,20 +302,30 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
         self.track_debug = {}
 
     def _embed(self, crops: list[np.ndarray]) -> np.ndarray:
-        """Embed crops with the static-batch model (padded to ``embed_batch``)."""
-        out = []
-        b = self.cfg.embed_batch
-        for i in range(0, len(crops), b):
-            chunk = crops[i : i + b]
-            self.embed_req.infer({0: letterbox_batch(chunk, self.embed_size, b)})
-            out.append(self.embed_req.get_output_tensor(0).data[: len(chunk)].copy())
-        return np.concatenate(out) if out else np.zeros((0, 128), np.float32)
+        """Embed crops with dynamic batching (CPU/GPU) or static batch chunks (NPU)."""
+        return self.embedder(crops)
 
-    def _flash(self, crop: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Flash features and the mask resized to the accumulation grid."""
-        feats, mask = self.flash.analyze(crop)
+    def _flash_item(self, item: tuple[np.ndarray, float | None]) -> tuple[np.ndarray, np.ndarray, float]:
+        """Flash features, accumulation grid and roof median for one crop."""
+        crop, ref = item
+        feats, mask, roof_med = self.flash.analyze_with_level(crop, ref_value=ref)
         grid = (cv2.resize(mask.astype(np.float32), (GRID, GRID), interpolation=cv2.INTER_AREA) > 0).astype(np.uint8)
-        return feats, grid
+        return feats, grid, roof_med
+
+    def _prune_and_gap_fill(self, alive: set[int], index: int, sampled: bool) -> None:
+        """Drop expired buffers and insert zero-masked gap slots for occluded tracks."""
+        ttl_frames = max(0, round(self.fps * self.cfg.buffer_ttl_s))
+        zero_feat = np.zeros(self.feat_dim, dtype=np.float32)
+        for tid in list(self.buffers):
+            if tid in alive:
+                continue
+            buf = self.buffers[tid]
+            if index - buf.last_seen > ttl_frames:
+                del self.buffers[tid]
+                self._lamp_cache.pop(tid, None)
+            elif sampled:
+                buf.feats.append(zero_feat)
+                buf.masks.append(0.0)
 
     def detect(self, frame: np.ndarray) -> list[Detection]:
         """Process one BGR frame and return active emergency vehicles."""
@@ -288,39 +333,52 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
         tracks = self._tracks(frame)
         size = frame.shape[:2]
         step = max(1, round(self.fps / self.cfg.sample_fps))
+        sampled = index % step == 0
         alive = {t.track_id for t in tracks}
-        for tid in list(self.buffers):
-            if tid not in alive:
-                del self.buffers[tid]
-        if index % step == 0 and tracks:
+        for t in tracks:
+            if t.track_id in self.buffers:
+                self.buffers[t.track_id].last_seen = index
+        self._prune_and_gap_fill(alive, index, sampled)
+
+        if sampled and tracks:
             rects = [expand_box(t.box, size) for t in tracks]
             crops = [frame[r[1] : r[3], r[0] : r[2]] for r in rects]
-            # Path A (embedding on NPU) and path B (OpenCV on CPU) run concurrently.
-            t0 = time.perf_counter()
-            flash_future = self.pool.map(self._flash, crops)
+            refs = [
+                float(np.median(self.buffers[t.track_id].roof_levels))
+                if t.track_id in self.buffers and self.buffers[t.track_id].roof_levels
+                else None
+                for t in tracks
+            ]
+            # Path A (embedding) and path B (photometric flash on CPU) run concurrently.
+            t_f0 = time.perf_counter()
+            flash_future = self.pool.submit(lambda items: [self._flash_item(it) for it in items], list(zip(crops, refs)))
+            t_e0 = time.perf_counter()
             emb = self._embed(crops)
-            flash = list(flash_future)
-            t1 = time.perf_counter()
-            self.timings["flash"], self.timings["type"] = t1 - t0, t1 - t0
+            self.timings["type"] = time.perf_counter() - t_e0
+            flash = flash_future.result()
+            self.timings["flash"] = max(0.0, time.perf_counter() - t_f0 - self.timings["type"])
             ready = []
-            for t, e, (f, grid) in zip(tracks, emb, flash):
+            for t, e, (f, grid, roof_med) in zip(tracks, emb, flash):
                 if t.track_id not in self.buffers:
-                    self.buffers[t.track_id] = self._new_buffer()
+                    self.buffers[t.track_id] = self._new_buffer(index)
                 buf = self.buffers[t.track_id]
+                buf.last_seen = index
+                if roof_med > 0:
+                    buf.roof_levels.append(roof_med)
                 buf.feats.append(np.concatenate([e, f]))
                 buf.masks.append(1.0)
                 buf.flash.append(grid)
                 buf.trace.append(float(f[:3].sum()))
-                if len(buf.feats) >= self.min_samples:
+                if sum(buf.masks) >= self.min_samples:   # valid (non gap-filled) samples
                     ready.append(t.track_id)
             if ready:
-                x = np.zeros((len(ready), self.window, emb.shape[1] + 6), np.float32)
+                x = np.zeros((len(ready), self.window, self.feat_dim), np.float32)
                 m = np.zeros((len(ready), self.window), np.float32)
                 for i, tid in enumerate(ready):
                     buf = self.buffers[tid]
                     n = len(buf.feats)
                     x[i, self.window - n :] = np.stack(buf.feats)
-                    m[i, self.window - n :] = 1.0
+                    m[i, self.window - n :] = np.asarray(buf.masks, dtype=np.float32)
                 t2 = time.perf_counter()
                 res = self.temporal_req.infer({0: x, 1: m})
                 type_logits, light_logit = res[0], res[1]

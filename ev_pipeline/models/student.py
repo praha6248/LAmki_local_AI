@@ -5,6 +5,9 @@ followed by a 1x1 convolution, so small and distant beacons are not skipped
 during downsampling. CBAM (channel + spatial attention) is inserted after the
 third and fourth stages; the stage-3 spatial attention map is returned so it
 can be supervised by the OpenCV flash mask during training.
+
+An optional multi-prototype (sub-center cosine) classification head handles
+multi-modal vehicle classes (marked vs. unmarked police, cars vs. trucks).
 """
 
 from __future__ import annotations
@@ -74,6 +77,24 @@ class CBAM(nn.Module):
         return x + y, logits
 
 
+class SubCenterClassifier(nn.Module):
+    """Multi-prototype cosine classifier pooling ``K`` sub-centers per class."""
+
+    def __init__(self, embed_dim: int, num_classes: int, subcenters: int = 3) -> None:
+        """Create normalised class prototypes of shape ``(C * K, D)``."""
+        super().__init__()
+        self.num_classes = num_classes
+        self.subcenters = subcenters
+        self.weight = nn.Parameter(torch.empty(num_classes * subcenters, embed_dim))
+        nn.init.xavier_uniform_(self.weight)
+
+    def forward(self, scaled_emb: torch.Tensor) -> torch.Tensor:
+        """Return class logits by taking the best-matching sub-center per class."""
+        w = F.normalize(self.weight, dim=1)
+        sim = F.linear(scaled_emb, w)
+        return sim.view(-1, self.num_classes, self.subcenters).amax(dim=2)
+
+
 class StudentNet(nn.Module):
     """ResNet18-D/CBAM student producing an L2-normalised embedding.
 
@@ -90,6 +111,7 @@ class StudentNet(nn.Module):
         teacher_dim: int = 768,
         num_classes: int = len(VEHICLE_TYPES),
         pretrained: bool = True,
+        subcenters: int = 1,
     ) -> None:
         """Build the backbone, attention blocks and heads."""
         super().__init__()
@@ -103,7 +125,11 @@ class StudentNet(nn.Module):
             nn.ReLU(inplace=True),
             nn.Linear(512, embed_dim),
         )
-        self.classifier = nn.Linear(embed_dim, num_classes)
+        self.subcenters = subcenters
+        if subcenters > 1:
+            self.classifier: nn.Module = SubCenterClassifier(embed_dim, num_classes, subcenters)
+        else:
+            self.classifier = nn.Linear(embed_dim, num_classes)
         self.distill_proj = nn.Sequential(nn.Linear(channels[3], 1024), nn.GELU(), nn.Linear(1024, teacher_dim))
         self.embed_dim = embed_dim
 

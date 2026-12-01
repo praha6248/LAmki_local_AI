@@ -117,16 +117,19 @@ def main() -> None:
         run([PY, "-m", "training.build_sequences", "assemble", "--data", data, "--tracks", str(args.cache / "tracks"),
              "--features", str(args.cache / "seq_feats"), "--student", "models/student_best.pt", "--crops", str(args.cache / "crops"),
              "--out", str(seq), "--window", "16", "--intersection-keep", "1.0", "--stills", "--still-light-neg"], logfile)
-        run([PY, "-m", "training.train_temporal", "--seq", str(seq), "--out", str(work), "--models", "tcn",
+        run([PY, "-m", "training.train_temporal", "--seq", str(seq), "--out", str(work), "--models", "tcn", "tcn2",
              "--epochs", str(args.epochs), "--patience", "12", "--emb-drop", "0.5", "--wd", "0.05", "--still-light-ignore",
-             "--freeze-neg", "0.3", "--hard-neg-model", f"models/temporal_{baseline.temporal}.pt", "--tag", "_lab"], logfile)
+             "--freeze-neg", "0.3", "--pair-freeze-weight", "0.5", "--hard-neg-model", f"models/temporal_{baseline.temporal}.pt", "--tag", "_lab"], logfile)
         shutil.copy(work / "temporal_tcn_lab.pt", models / f"temporal_{candidate}.pt")
+        shutil.copy(work / "temporal_tcn2_lab.pt", models / f"temporal_{candidate}_v2.pt")
         run([PY, "-c", "from pathlib import Path; from training.export_openvino import export_temporal; "
-             f"export_temporal(Path('models'), ('{candidate}',))"], logfile)
+             f"export_temporal(Path('models'), ('{candidate}', '{candidate}_v2'))"], logfile)
 
     candidates = {"current": baseline.temporal}
     if (models / f"temporal_{candidate}.xml").is_file() and (models / f"temporal_{candidate}.bin").is_file():
-        candidates["labels"] = candidate
+        candidates["labels_tcn"] = candidate
+    if (models / f"temporal_{candidate}_v2.xml").is_file() and (models / f"temporal_{candidate}_v2.bin").is_file():
+        candidates["labels_tcn2"] = f"{candidate}_v2"
     tuned = {}
     for name, temporal in candidates.items():
         pkl, res = work / f"valid_{name}.pkl", work / f"valid_{name}_tuning.json"
