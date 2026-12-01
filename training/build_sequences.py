@@ -196,31 +196,54 @@ def load_light_intervals(
     include_warning_lights: bool = False,
 ) -> tuple[dict, dict]:
     """Return per-clip ``[(start, end, state)]`` intervals and the clip-level light state."""
+    with open(data / "wideo/dlugie/manifest.csv", newline="") as fh:
+        clip_classes = {r["id"]: r.get("klasa", "") for r in csv.DictReader(fh)}
+
     intervals: dict[str, list[tuple[float, float, int]]] = defaultdict(list)
     for line in (data / "lampa/wideo/dlugie/okna_wideo.jsonl").read_text().splitlines():
         e = json.loads(line)
+        is_warn_clip = clip_classes.get(e["clip_id"], e.get("class", "")) in WARNING_VIDEO_CLASSES
         if e["emergency_light"] == "flashing":
             intervals[e["clip_id"]].append((e["start_s"], e["end_s"], 1))
         elif include_warning_lights and e["warning_light"] == "flashing":
             intervals[e["clip_id"]].append((e["start_s"], e["end_s"], 1))
-        elif e["emergency_light"] == "no_flash_visible" or (not include_warning_lights and e["warning_light"] == "flashing"):
+        elif not include_warning_lights and e["warning_light"] == "flashing":
+            intervals[e["clip_id"]].append((e["start_s"], e["end_s"], 0))
+        elif e["emergency_light"] == "no_flash_visible" and not (include_warning_lights and is_warn_clip and e["warning_light"] == "unknown"):
             intervals[e["clip_id"]].append((e["start_s"], e["end_s"], 0))
     for line in (data / "lampa/wideo/dlugie/sekwencje_migania.jsonl").read_text().splitlines():
         e = json.loads(line)
-        intervals[e["id"]].append((e["start_s"], e["end_s"], 1 if e["state"] == "flashing" else 0))
+        if not include_warning_lights and e.get("light_type") == "warning":
+            intervals[e["id"]].append((e["start_s"], e["end_s"], 0))
+        else:
+            intervals[e["id"]].append((e["start_s"], e["end_s"], 1 if e["state"] == "flashing" else 0))
+
+    def _active_val(cid: str, raw: str) -> int | None:
+        if raw == "active":
+            return 0 if (not include_warning_lights and clip_classes.get(cid) in WARNING_VIDEO_CLASSES) else 1
+        if raw in ("inactive", "off"):
+            return 0
+        return None
+
+    active: dict[str, int] = {}
     with open(data / "wideo/dlugie/manifest.csv", newline="") as fh:
-        active = {}
         for r in csv.DictReader(fh):
-            if r["sygnaly_pojazdu"] == "active":
-                if not include_warning_lights and r.get("klasa") in WARNING_VIDEO_CLASSES:
-                    active[r["id"]] = 0
-                else:
-                    active[r["id"]] = 1
+            v = _active_val(r["id"], r["sygnaly_pojazdu"])
+            if v is not None:
+                active[r["id"]] = v
+    manual_ds = data / "wideo/dlugie/stany_lamp_reczne.csv"
+    if manual_ds.exists():
+        with open(manual_ds, newline="") as fh:
+            for r in csv.DictReader(fh):
+                v = _active_val(r["id"], r.get("stan_reczny", ""))
+                if v is not None:
+                    active.setdefault(r["id"], v)
     if labels.exists():
         with open(labels, newline="") as fh:
             for r in csv.DictReader(fh):
-                if r["label"] in ("active", "inactive"):
-                    active.setdefault(r["id"], 1 if r["label"] == "active" else 0)
+                v = _active_val(r["id"], r.get("label", ""))
+                if v is not None:
+                    active.setdefault(r["id"], v)
     return intervals, active
 
 
