@@ -30,6 +30,8 @@ class PipelineConfig:
     realtime: bool = False
     max_frames: int | None = None
     prefetch: int = 8
+    hw_decode: bool = False
+    encoder: str = "cv2"
 
 
 @dataclass
@@ -61,15 +63,17 @@ def run_pipeline(config: PipelineConfig, detector: Detector | None = None) -> Pi
     metadata: JsonMetadataWriter | None = None
     window: DisplayWindow | None = None
 
-    with VideoSource(config.input_path, prefetch=config.prefetch) as source:
+    with VideoSource(config.input_path, prefetch=config.prefetch, hw_decode=config.hw_decode) as source:
         info = source.info
         log.info("Input %s: %dx%d @ %.2f FPS, %d frames", info.path, info.width, info.height, info.fps, info.frame_count)
         frame_size = (info.width, info.height)
         editor = ManualBoxEditor(frame_size)
         frame_period = 1.0 / info.fps
+        if hasattr(detector, "start_video"):
+            detector.start_video(info.fps)
         try:
             if config.output_video is not None:
-                sink = VideoSink(config.output_video, info.fps, frame_size)
+                sink = VideoSink(config.output_video, info.fps, frame_size, encoder=config.encoder)
             if config.output_json is not None:
                 metadata = JsonMetadataWriter(config.output_json, video=info.to_dict())
             if config.display:

@@ -68,10 +68,32 @@ def draw_detections(frame: np.ndarray, detections: Iterable[Detection]) -> None:
     for det in detections:
         manual = det.source == "manual"
         color = COLOR_MANUAL if manual else COLOR_ALERT
-        tag = "manual" if manual else "emergency"
+        tag = "manual" if manual else (det.vehicle_type or "emergency")
         draw_box(frame, det.box_2d, color, thickness + 1, f"{tag} {det.confidence:.2f}")
         if det.lightbar_box_2d is not None:
-            draw_box(frame, det.lightbar_box_2d, COLOR_LIGHTBAR, thickness, "lightbar", label_above=False)
+            draw_box(frame, det.lightbar_box_2d, COLOR_LIGHTBAR, thickness, "lights", label_above=False)
+        if det.flash_trace:
+            draw_flash_trace(frame, det.box_2d, det.flash_trace, thickness)
+
+
+def draw_flash_trace(frame: np.ndarray, box: BoxXYXY, trace: tuple[float, ...], thickness: int) -> None:
+    """Draw the recent flash signal of a track as a small live waveform above its box.
+
+    A strobe shows up as a square-ish wave, which makes the detection evident.
+    """
+    values = np.asarray(trace[-60:], dtype=np.float32)
+    if len(values) < 2:
+        return
+    x1, y1, x2, _ = box
+    width = max(60, x2 - x1)
+    height = max(18, frame.shape[0] // 25)
+    top = max(0, y1 - height - 6 * thickness - 14)
+    peak = float(values.max()) or 1.0
+    xs = np.linspace(x1, x1 + width, len(values))
+    ys = top + height - values / peak * height
+    pts = np.stack([xs, ys], 1).astype(np.int32)
+    cv2.rectangle(frame, (x1, top), (x1 + width, top + height), (40, 40, 40), cv2.FILLED)
+    cv2.polylines(frame, [pts], False, COLOR_LIGHTBAR, max(1, thickness - 1), cv2.LINE_AA)
 
 
 def draw_hud(frame: np.ndarray, result: FrameResult, current_fps: float, average_fps: float) -> None:

@@ -51,7 +51,7 @@ def test_pipeline_outputs(sample_video, tmp_path):
 def test_cli_default_outputs(sample_video, tmp_path):
     """CLI writes default outputs into the output directory."""
     out_dir = tmp_path / "results"
-    code = main([str(sample_video), "--no-display", "--output-dir", str(out_dir), "--max-frames", "5"])
+    code = main([str(sample_video), "--no-display", "--output-dir", str(out_dir), "--max-frames", "5", "--variant", "none"])
     assert code == 0
     doc = json.loads((out_dir / "sample.json").read_text())
     assert len(doc["frames"]) == 5
@@ -60,4 +60,4 @@ def test_cli_default_outputs(sample_video, tmp_path):
 
 def test_cli_missing_input(tmp_path):
     """CLI reports a missing input file with a non-zero exit code."""
-    assert main([str(tmp_path / "missing.mp4"), "--no-display"]) == 2
+    assert main([str(tmp_path / "missing.mp4"), "--no-display", "--variant", "none"]) == 2

@@ -29,6 +29,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--realtime", action="store_true", help="throttle processing to the source frame rate")
     parser.add_argument("--max-frames", type=int, help="stop after this many frames")
     parser.add_argument("--prefetch", type=int, default=8, help="number of frames decoded ahead")
+    parser.add_argument("--variant", default="A", choices=["none", "A", "B", "B-fusion", "B-noprior"], help="A: embedding + temporal NN, B: photometric cascade, none: empty detector")
+    parser.add_argument("--models-dir", type=Path, default=Path("models"), help="directory with the OpenVINO models")
+    parser.add_argument("--temporal", default="tcn", choices=["tcn", "gru"], help="temporal model of variant A")
+    parser.add_argument("--detector-device", default="GPU,CPU", help="OpenVINO device priority of YOLO11n")
+    parser.add_argument("--embed-device", default="NPU,GPU,CPU", help="OpenVINO device priority of the embedding network")
+    parser.add_argument("--detect-every", type=int, help="run the detector every N frames (default A: 1, B: 3)")
+    parser.add_argument("--threshold", type=float, default=0.5, help="decision threshold of the emergency-with-lights score")
+    parser.add_argument("--hw-decode", action="store_true", help="request VA-API hardware decoding")
+    parser.add_argument("--encoder", default="cv2", choices=["cv2", "qsv"], help="video encoder (qsv = FFmpeg h264_qsv)")
     parser.add_argument("--log-level", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR"])
     return parser
 
@@ -50,7 +59,27 @@ def config_from_args(args: argparse.Namespace) -> PipelineConfig:
         realtime=args.realtime,
         max_frames=args.max_frames,
         prefetch=args.prefetch,
+        hw_decode=args.hw_decode,
+        encoder=args.encoder,
     )
+
+
+def detector_from_args(args: argparse.Namespace):
+    """Build the detector selected on the command line."""
+    if args.variant == "none":
+        return None
+    from .variants import EdgeConfig, build_detector
+
+    every = args.detect_every or (1 if args.variant == "A" else 3)
+    cfg = EdgeConfig(
+        models_dir=args.models_dir,
+        detector_device=args.detector_device,
+        embed_device=args.embed_device,
+        detect_every=every,
+        threshold=args.threshold,
+        temporal=args.temporal,
+    )
+    return build_detector(args.variant, cfg)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -59,7 +88,7 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=args.log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     config = config_from_args(args)
     try:
-        run_pipeline(config)
+        run_pipeline(config, detector_from_args(args))
     except (FileNotFoundError, ValueError, RuntimeError) as exc:
         log.error("%s", exc)
         return 2

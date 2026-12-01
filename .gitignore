@@ -10,3 +10,15 @@ data/*
 !data/.gitkeep
 output/*
 !output/.gitkeep
+
+# Trained weights and exported OpenVINO models (large binaries)
+models/*
+!models/.gitkeep
+!models/cascade_model.json
+reports/*.mp4
+runs/
+test_videos/*
+!test_videos/.gitkeep
+*.pt
+*.mp4
+*.errors.txt

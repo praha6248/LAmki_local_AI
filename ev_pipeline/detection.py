@@ -30,6 +30,10 @@ class Detection:
     confidence: float
     lightbar_box_2d: BoxXYXY | None = None
     source: str = "model"
+    # Diagnostic fields; they are drawn on the video but not written to JSON.
+    vehicle_type: str | None = field(default=None, compare=False)
+    track_id: int | None = field(default=None, compare=False)
+    flash_trace: tuple[float, ...] | None = field(default=None, compare=False, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the detection to the output JSON schema."""
