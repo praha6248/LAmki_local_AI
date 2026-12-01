@@ -9,9 +9,9 @@ dist/
 
 # ── uv / venv ───────────────────────────────────────────────
 .venv/
-# uv.lock JEST commitowany - to on gwarantuje powtarzalność
+# uv.lock IS committed - it guarantees reproducibility
 
-# ── dane (duże, nie do repo) ────────────────────────────────
+# ── data (large, not for the repo) ──────────────────────────
 data/raw/*
 data/dumps/*
 data/calib/*
@@ -19,11 +19,11 @@ data/calib/*
 !data/dumps/.gitkeep
 !data/calib/.gitkeep
 
-# ── etykiety ZOSTAJĄ w repo (małe, cenne, nieodtwarzalne) ───
+# ── labels STAY in the repo (small, valuable, not reproducible)
 !data/labels/
 !data/labels/**
 
-# ── modele i wagi ───────────────────────────────────────────
+# ── models and weights ──────────────────────────────────────
 models/*
 !models/.gitkeep
 *.pt
@@ -32,11 +32,11 @@ models/*
 *.bin
 *.blob
 
-# ── cache kompilacji OpenVINO ───────────────────────────────
+# ── OpenVINO compilation cache ──────────────────────────────
 ov_cache/
 .ov_cache/
 
-# ── wyjścia ─────────────────────────────────────────────────
+# ── outputs ─────────────────────────────────────────────────
 outputs/*
 !outputs/.gitkeep
 *.mp4
@@ -44,7 +44,7 @@ outputs/*
 *.mkv
 *.jsonl
 
-# ── notebooki ───────────────────────────────────────────────
+# ── notebooks ───────────────────────────────────────────────
 .ipynb_checkpoints/
 notebooks/*.ipynb
 

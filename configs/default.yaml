@@ -1,0 +1,70 @@
+# ── devices ─────────────────────────────────────────────────
+devices:
+  detector: CPU          # later: GPU -> NPU
+  embedder: CPU          # later: GPU
+  fallback: [GPU, CPU]   # try order
+
+# ── detection ───────────────────────────────────────────────
+detector:
+  weights: yolo11n.pt
+  model_ir: models/yolo11n_int8.xml
+  imgsz: 640
+  conf: 0.20             # low on purpose: recall > precision
+  classes: [2, 5, 7]     # car, bus, truck (COCO)
+  every_n_frames: 1      # phase 4: raise to 3
+
+# ── tracking ────────────────────────────────────────────────
+tracker:
+  min_hits: 3            # persistence gate
+  max_age: 30
+
+# ── regions of interest ─────────────────────────────────────
+roi:
+  roof_top_pct: 0.30     # top 30% of the vehicle box
+  roof_expand_up: 0.15   # +15% above box (lightbar overhangs)
+  front_band_pct: [0.35, 0.65]
+
+# ── photometry ──────────────────────────────────────────────
+photometry:
+  baseline_window: 20    # frames for the rolling median
+  sat_min: 60            # saturation gate
+  blown_v: 250           # blown-out core: V above this
+  blown_s: 40            # blown-out core: S below this
+  hue:
+    red:   [[0, 10], [170, 179]]   # wraps around zero
+    amber: [[11, 25]]
+    blue:  [[100, 130]]
+
+# ── temporal cascade ────────────────────────────────────────
+temporal:
+  t1_window: 4           # ~130 ms -> provisional alert
+  t2_window: 12          # ~400 ms -> confirmation
+  t3_window: 45          # ~1.5 s  -> high confidence
+  t1_edge_min: 1.8       # min flash_score step for a rising edge
+  freq_band_hz: [0.8, 6.0]
+
+# ── decision ────────────────────────────────────────────────
+decision:
+  attack_frames: 2
+  attack_score: 0.60
+  release_frames: 10
+  release_score: 0.35
+  prior_cap: 0.15        # ceiling on path A influence
+  gates:
+    min_track_age: 3
+    rel_width: [0.30, 0.95]   # flash width vs roof width
+    aspect: [1.5, 12.0]
+
+# ── path A (appearance prior) ───────────────────────────────
+embedder:
+  impl: stub             # stub | dinov2
+  every_n_frames: 10
+  batch: 2
+  imgsz: 154             # 11 x patch14
+  emb_dim: 32
+
+# ── output ──────────────────────────────────────────────────
+output:
+  encoder: opencv        # phase 4: h264_qsv
+  draw_waveform: true
+  fps_ema_alpha: 0.1
