@@ -1,6 +1,6 @@
 # LAmki_local_AI
 
-LAmki detects emergency vehicles with active lights in road video. The RESCUE LENS desktop app shows the annotated video,
+LAmki detects emergency vehicles and warning lights in road video. The RESCUE LENS desktop app shows the annotated video,
 a timeline, and separate assessments of vehicle type and light state. The CLI can also write per-frame JSON.
 
 ## Run locally
@@ -75,11 +75,34 @@ from 1.60 s to 1.13 s and detected the same 20 of 27 positive clips. Ordinary-tr
 a false alarm increased from 1 of 11 to 2 of 11. Reducing the minimum from four updates to two
 at threshold 0.45 kept the 1.60 s median and raised ordinary-traffic false alarms to 4 of 11.
 
-For a faster model, compare starting inference after six samples versus eight, and compare the current
-sampling rate with a higher one. Train with the same window and sampling policy used at inference.
-On valid, measure median and p90 from the first visible active lights, report missed detections separately,
-and track false alarms on ordinary traffic and vehicles with lights off. The first visible light timestamp
-would distinguish capture delay from tracking and decision delay.
+A live replay of all 44 validation clips compared the combined alarm at 8 and 6 initial samples,
+with target sampling rates of 15 and 30 FPS. All four settings detected the same 20 of 27 positive clips.
+Starting after six samples at 15 FPS left the median at 1.60 s and raised ordinary-traffic false alarms
+from 1/11 to 4/11. Six samples at 30 FPS reached 1.03 s and raised those false alarms to 5/11.
+The default stays at eight samples and a target of 15 FPS.
+
+For future training, match the window and sampling policy to inference. Annotate the first visible
+warning light in each clip and measure median and p90 from that timestamp. Report missed detections
+and false alarms separately.
+
+### Separate vehicle and warning-lights alarms
+
+Variant A reports two independent decisions. `emergency_vehicle_detected` uses the vehicle classifier,
+and `warning_lights_detected` uses the warning-light estimate. With the default TCN preset, the vehicle
+alarm can fire on its first qualifying score. The lights alarm waits for the configured minimum number
+of temporal updates.
+For `tcn_lab`, the vehicle threshold is 0.85 and the light threshold is 0.55. On valid, the vehicle
+alarm detected 25/30 positive clips and triggered in 3/11 ordinary-traffic clips. The light alarm
+detected 18/27 lights-on clips and triggered in 1/3 lights-off clips and 0/11 ordinary-traffic clips.
+The results player and timeline show both alarms,
+and the report records the first timestamp and active intervals for each. The frame JSON keeps the
+combined `emergency_active` field for existing integrations. Detectors without separate classifiers
+write `null` for the two independent fields.
+
+In the 1 December training run, labelled video windows contained 1,421 examples of a service vehicle with
+lights on and 9 with lights off, all from one clip. At a score threshold of 0.50, the light classifier
+detected 57% of positive validation windows. Add real lights-off footage from several vehicle types
+and annotate when the lights first become visible to measure and improve both alarms.
 
 ## Label clips, train and evaluate
 
@@ -127,7 +150,9 @@ To check the workflow with one training epoch and shorter evaluation, run
 The pipeline returns one record per frame.
 
 ```json
-{"emergency_active": true,
+{"emergency_vehicle_detected": true,
+ "warning_lights_detected": true,
+ "emergency_active": true,
  "vehicles": [{"confidence": 0.97, "box_2d": [100, 120, 400, 320],
                "lightbar_box_2d": [170, 120, 230, 135]}]}
 ```

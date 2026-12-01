@@ -79,7 +79,9 @@ class GuiPipeline:
                         break
                     vehicles = self.detector.detect(frame)
                     ts = index * 1000.0 / info.fps
-                    result = FrameResult(index, ts, vehicles, meter.current)
+                    emergency, lights = getattr(self.detector, "independent_alerts", (None, None))
+                    result = FrameResult(index, ts, vehicles, meter.current,
+                                         emergency_vehicle_detected=emergency, warning_lights_detected=lights)
                     alerts.append(result.emergency_active)
                     if metadata is not None:
                         metadata.write(result)
@@ -126,6 +128,8 @@ class GuiPipeline:
                 "emergency_type": d.get("emergency_type", d["type"]),
                 "emergency_prob": round(float(d.get("emergency_prob", d["type_conf"] if d["type"] else 0.0)), 3),
                 "light_prob": round(float(d.get("light_prob", d["score"])), 3),
+                "emergency_vehicle_detected": d.get("emergency_vehicle_detected"),
+                "warning_lights_detected": d.get("warning_lights_detected"),
             })
         cand = sorted(tracks, key=lambda x: (x["active"], x["score"]), reverse=True)
         top = cand[0] if cand else None
@@ -139,6 +143,8 @@ class GuiPipeline:
             "frame_index": index, "t_s": round(ts / 1000, 3), "total_frames": info.frame_count, "src_fps": round(info.fps, 2),
             "size": [info.width, info.height], "fps": round(meter.current, 1), "fps_avg": round(meter.average, 1),
             "emergency_active": result.emergency_active, "active": record["vehicles"], "tracks": tracks,
+            "emergency_vehicle_detected": result.emergency_vehicle_detected,
+            "warning_lights_detected": result.warning_lights_detected,
             "wave": {"level": min(1.0, top["level"] * 20) if top else 0.0, "score": top["score"] if top else 0.0,
                      "track": top["id"] if top else None, "color": top["color"] if top else None},
             "timings_ms": {k: round(v * 1000, 2) for k, v in timings.items()},

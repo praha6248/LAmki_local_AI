@@ -25,6 +25,10 @@ TYPE_NAMES = {
 SHORT_NAMES = {"ambulance": "Karetka", "police": "Policja", "fire": "Straż pożarna", "fire_truck": "Straż pożarna",
                "other_service": "Inne służby", "emergency": "Pojazd służb"}
 LIGHT_ACTIVE, LIGHT_INACTIVE, LIGHT_UNKNOWN = "active", "inactive", "unknown"
+ALARM_LABELS = {
+    "emergency_vehicle_detected": "Pojazd uprzywilejowany",
+    "warning_lights_detected": "Światła włączone",
+}
 
 EMERGENCY_MIN_PROB = 0.5      # mean P(emergency type) for a track to count as an emergency vehicle
 ACTIVE_MIN_FRAMES = 3         # frames with an active decision needed for "lights active"
@@ -61,6 +65,8 @@ class _TrackAgg:
     n_assessed: int = 0
     n_active: int = 0
     lp_active_sum: float = 0.0
+    independent: bool = False
+    n_emergency: int = 0
 
 
 class AnalysisLog:
@@ -77,6 +83,10 @@ class AnalysisLog:
         self.frames: list[list[dict]] = []   # overlay objects per frame index
         self.tracks: dict[int, _TrackAgg] = {}
         self.outputs: dict = {}
+        self.alarms: dict[str, list[dict[str, float]]] = {}
+        self.alarm_frames: dict[str, bytearray] = {}
+        self._active_alarms: set[str] = set()
+        self._combined_active = False
 
     @property
     def duration_s(self) -> float:
@@ -90,6 +100,26 @@ class AnalysisLog:
         self.total_frames = int(st.get("total_frames") or self.total_frames)
         self.size = tuple(st.get("size") or self.size)
         t = float(st["t_s"])
+        idx = int(st["frame_index"])
+        self._combined_active |= bool(st.get("emergency_active"))
+        for key in ALARM_LABELS:
+            active = st.get(key)
+            if active is None:
+                continue
+            intervals = self.alarms.setdefault(key, [])
+            frames = self.alarm_frames.setdefault(key, bytearray())
+            if idx >= len(frames):
+                frames.extend(bytes(idx + 1 - len(frames)))
+            frames[idx] = active
+            if active:
+                end = round(t + 1 / self.fps, 3)
+                if key in self._active_alarms:
+                    intervals[-1]["end_s"] = end
+                else:
+                    intervals.append({"start_s": t, "end_s": end})
+                    self._active_alarms.add(key)
+            else:
+                self._active_alarms.discard(key)
         objs: list[dict] = []
         for tr in st["tracks"]:
             ep = float(tr.get("emergency_prob", 0.0))
@@ -105,26 +135,38 @@ class AnalysisLog:
                 agg.ep_sum += ep
                 agg.lp_sum += lp
                 agg.votes[vt] += max(ep, 1e-3)
-            if tr["active"]:
+            emergency_alarm = tr.get("emergency_vehicle_detected")
+            lights_alarm = tr.get("warning_lights_detected")
+            vehicle = emergency_alarm if emergency_alarm is not None else tr["active"] or ep >= EMERGENCY_MIN_PROB
+            lights = lights_alarm if lights_alarm is not None else tr["active"]
+            if emergency_alarm is not None:
+                agg.independent = True
+                agg.n_emergency += emergency_alarm
+            if lights:
                 agg.n_active += 1
                 agg.lp_active_sum += lp
-            if tr["active"] or ep >= EMERGENCY_MIN_PROB:
-                objs.append({"id": tr["id"], "box": list(tr["box"]), "type": vt, "ep": ep, "lp": lp,
-                             "active": bool(tr["active"]), "bar": None})
+            if vehicle or lights:
+                objs.append({"id": tr["id"], "box": list(tr["box"]), "type": vt if vehicle else None, "ep": ep, "lp": lp,
+                             "emergency": bool(vehicle), "active": bool(lights), "bar": None})
         for rec in st.get("active", []):
             bar = rec.get("lightbar_box_2d")
             best = max(objs, key=lambda o: _iou(o["box"], rec["box_2d"]), default=None)
             if best is not None and _iou(best["box"], rec["box_2d"]) > 0.3:
-                best["active"], best["bar"] = True, bar
-                best["conf"] = float(rec.get("confidence", best["lp"]))
-            else:
+                best["bar"] = bar
+                if not self.alarms:
+                    best["active"] = True
+                    best["conf"] = float(rec.get("confidence", best["lp"]))
+            elif not self.alarms:
                 objs.append({"id": None, "box": list(rec["box_2d"]), "type": None, "ep": 1.0,
                              "lp": float(rec.get("confidence", 1.0)), "active": True, "bar": bar,
                              "conf": float(rec.get("confidence", 1.0))})
-        idx = int(st["frame_index"])
         while len(self.frames) <= idx:
             self.frames.append([])
         self.frames[idx] = objs
+
+    def alarms_at(self, index: int) -> dict[str, bool]:
+        """Get independent alarm states for a playback frame."""
+        return {key: bool(flags[index]) for key, flags in self.alarm_frames.items() if 0 <= index < len(flags)}
 
     def events(self) -> list[dict]:
         """One event per emergency vehicle, ordered by first appearance."""
@@ -132,10 +174,13 @@ class AnalysisLog:
         min_assessed = max(1, int(round(self.fps * MIN_ASSESSED_S)))
         for tid, a in self.tracks.items():
             mean_ep = a.ep_sum / a.n_assessed if a.n_assessed else 0.0
-            is_emergency = a.n_active >= ACTIVE_MIN_FRAMES or (a.n_assessed and mean_ep >= EMERGENCY_MIN_PROB)
+            if a.independent:
+                is_emergency = a.n_emergency >= ACTIVE_MIN_FRAMES
+            else:
+                is_emergency = a.n_active >= ACTIVE_MIN_FRAMES or (a.n_assessed and mean_ep >= EMERGENCY_MIN_PROB)
             if not is_emergency:
                 continue
-            if a.n_active < ACTIVE_MIN_FRAMES and a.last_t - a.first_t < MIN_EVENT_S:
+            if not a.independent and a.n_active < ACTIVE_MIN_FRAMES and a.last_t - a.first_t < MIN_EVENT_S:
                 continue
             vtype = a.votes.most_common(1)[0][0] if a.votes else "emergency"
             mean_lp = a.lp_sum / a.n_assessed if a.n_assessed else 0.0
@@ -163,9 +208,12 @@ class AnalysisLog:
     def to_report(self) -> dict:
         """JSON-serialisable report of the whole analysis."""
         ev = self.events()
+        alarms = {key: {"first_s": spans[0]["start_s"] if spans else None, "intervals": spans}
+                  for key, spans in self.alarms.items()}
         return {
             "video": str(self.path), "method": self.method, "analysed_at": self.added.isoformat(timespec="seconds"),
             "fps": round(self.fps, 3), "frames": max(self.total_frames, len(self.frames)),
-            "size": list(self.size), "emergency_active": any(e["light"] == LIGHT_ACTIVE for e in ev),
-            "summary": self.summary(ev), "events": ev, "outputs": self.outputs,
+            "size": list(self.size),
+            "emergency_active": self._combined_active if alarms else any(e["light"] == LIGHT_ACTIVE for e in ev),
+            "alarms": alarms, "summary": self.summary(ev), "events": ev, "outputs": self.outputs,
         }

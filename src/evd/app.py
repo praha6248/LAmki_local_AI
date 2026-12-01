@@ -31,7 +31,7 @@ if _qt_plugin_env is None:
 from . import devices  # noqa: E402
 from .config import Config  # noqa: E402
 from .main import ROOT, Pipeline  # noqa: E402
-from .report import (LIGHT_ACTIVE, LIGHT_INACTIVE, LIGHT_UNKNOWN, SHORT_NAMES, TYPE_NAMES,  # noqa: E402
+from .report import (ALARM_LABELS, LIGHT_ACTIVE, LIGHT_INACTIVE, LIGHT_UNKNOWN, SHORT_NAMES, TYPE_NAMES,  # noqa: E402
                      AnalysisLog)
 
 try:  # detectors of the ev_pipeline package; without it the evd rules are used
@@ -371,15 +371,23 @@ class Timeline(QWidget):
     def __init__(self):
         """Create an empty timeline."""
         super().__init__()
-        self.setMinimumHeight(64)
+        self.setMinimumHeight(68)
         self.setCursor(Qt.PointingHandCursor)
         self.events: list[dict] = []
+        self.alarms: dict[str, list[dict]] = {}
+        self.gutter = 0
         self.duration = 1.0
         self.pos_s = 0.0
 
-    def set_data(self, events: list[dict], duration: float) -> None:
-        """Set events and the video length."""
+    def set_data(self, events: list[dict], duration: float, alarms: dict[str, list[dict]]) -> None:
+        """Set vehicle events, alarm intervals and the video length."""
         self.events, self.duration = events, max(duration, 1e-3)
+        self.alarms = alarms
+        font = QFont(self.font())
+        font.setPixelSize(11)
+        metrics = QFontMetrics(font)
+        self.gutter = max((metrics.horizontalAdvance(ALARM_LABELS[key]) + 12 for key in alarms), default=0)
+        self.setMinimumHeight(68 + 20 * len(alarms))
         self.update()
 
     def set_pos(self, t: float) -> None:
@@ -391,11 +399,27 @@ class Timeline(QWidget):
         """Draw the event track, intervals, playhead and tick labels."""
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        w = self.width()
-        top = 13
+        left = self.gutter
+        w = max(1, self.width() - left)
+        top = 13 + 20 * len(self.alarms)
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(T["track_bg"]))
-        p.drawRoundedRect(QRectF(0, top, w, 28), 4, 4)
+        p.drawRoundedRect(QRectF(left, top, w, 28), 4, 4)
+        f = QFont(self.font())
+        f.setPixelSize(11)
+        p.setFont(f)
+        for i, (key, intervals) in enumerate(self.alarms.items()):
+            y = 4 + 20 * i
+            p.setPen(QColor(T["muted"]))
+            p.drawText(QRectF(0, y, left - 6, 14), Qt.AlignVCenter, ALARM_LABELS[key])
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(T["track_bg"]))
+            p.drawRoundedRect(QRectF(left, y, w, 14), 3, 3)
+            p.setBrush(QColor(type_color("police" if i == 0 else "fire")))
+            for span in intervals:
+                x0 = left + w * span["start_s"] / self.duration
+                x1 = min(left + w, max(x0 + 2, left + w * span["end_s"] / self.duration))
+                p.drawRoundedRect(QRectF(x0, y, x1 - x0, 14), 3, 3)
         lanes: list[float] = []          # greedy lane assignment so overlapping events stay visible
         placed = []
         for e in sorted(self.events, key=lambda e: e["start_s"]):
@@ -406,16 +430,16 @@ class Timeline(QWidget):
             lanes[lane] = e["end_s"]
             placed.append((lane, e))
         n_l = max(1, len(lanes))
-        lh = (28 - 2 * (n_l - 1)) / n_l
+        gap = min(2, 14 / n_l)
+        lh = (28 - gap * (n_l - 1)) / n_l
         for lane, e in placed:
-            x0 = w * e["start_s"] / self.duration
-            x1 = max(x0 + 6, w * e["end_s"] / self.duration)
+            x0 = left + w * e["start_s"] / self.duration
+            x1 = max(x0 + 6, left + w * e["end_s"] / self.duration)
             p.setBrush(QColor(type_color(e["type"])))
-            p.drawRoundedRect(QRectF(x0, top + lane * (lh + 2), min(x1, w) - x0, lh), min(4, lh / 2), min(4, lh / 2))
-        x = w * min(1.0, self.pos_s / self.duration)
+            p.drawRoundedRect(QRectF(x0, top + lane * (lh + gap), min(x1, left + w) - x0, lh), min(4, lh / 2), min(4, lh / 2))
+        x = left + w * min(1.0, self.pos_s / self.duration)
         p.setBrush(QColor(T["playhead"]))
-        p.drawRect(QRectF(x - 1, 0, 2, 52))
-        f = QFont(self.font())
+        p.drawRect(QRectF(x - 1, 0, 2, top + 39))
         f.setPixelSize(10)
         p.setFont(f)
         p.setPen(QColor(T["muted"]))
@@ -425,12 +449,14 @@ class Timeline(QWidget):
             t = self.duration * i / n
             s = mmss(t)
             tw = fm.horizontalAdvance(s)
-            tx = min(max(0, w * i / n - (0 if i == 0 else tw / 2)), w - tw)
-            p.drawText(QPointF(tx, 66), s)
+            tx = left + min(max(0, w * i / n - (0 if i == 0 else tw / 2)), w - tw)
+            p.drawText(QPointF(tx, top + 53), s)
 
     def mousePressEvent(self, e):  # noqa: N802
         """Seek to the clicked time."""
-        self.seek.emit(self.duration * max(0.0, min(1.0, e.position().x() / max(1, self.width()))))
+        width = max(1, self.width() - self.gutter)
+        relative = (e.position().x() - self.gutter) / width
+        self.seek.emit(self.duration * max(0.0, min(1.0, relative)))
 
     mouseMoveEvent = mousePressEvent
 
@@ -463,10 +489,11 @@ class VideoCanvas(QWidget):
         self.img: QImage | None = None
         self.objs: list[dict] = []
         self.caption = ""
+        self.alarms: dict[str, bool] = {}
 
-    def set_frame(self, img: QImage | None, objs: list[dict], caption: str) -> None:
-        """Show a frame and its overlay objects."""
-        self.img, self.objs, self.caption = img, objs, caption
+    def set_frame(self, img: QImage | None, objs: list[dict], caption: str, alarms: dict[str, bool]) -> None:
+        """Show a frame, its overlay objects and both alarm states."""
+        self.img, self.objs, self.caption, self.alarms = img, objs, caption, alarms
         self.update()
 
     def paintEvent(self, _):  # noqa: N802
@@ -496,7 +523,8 @@ class VideoCanvas(QWidget):
             p.setBrush(Qt.NoBrush)
             p.setPen(QPen(QColor(color), 2))
             p.drawRoundedRect(r, 4, 4)
-            name = TYPE_NAMES.get(o["type"], "Pojazd uprzywilejowany") if o["type"] else "Pojazd uprzywilejowany"
+            name = (TYPE_NAMES.get(o["type"], "Pojazd uprzywilejowany")
+                    if o.get("emergency", True) else "Światła ostrzegawcze")
             text = f"{name}  ·  {o['ep'] * 100:.0f}%" if o["type"] else name
             ly = r.top() - 34 if r.top() > 40 else r.bottom() + 6
             _pill(p, r.left(), ly, text, color if o["active"] else "#263246",
@@ -518,7 +546,13 @@ class VideoCanvas(QWidget):
                     _pill(p, min(lx + 6, W - 190), ly2 - 14, f"Światła aktywne · {conf * 100:.0f}%", OV_BAR,
                           OV_BAR_TEXT, 11, QFont.DemiBold, pad=12, height=29)
         _pill(p, 16, 16, self.caption, OV_DARK, "#f3f6fc", 10, QFont.Medium, pad=11, height=27, radius=5)
-        if active_conf is not None:
+        if self.alarms:
+            for i, (key, active) in enumerate(self.alarms.items()):
+                state = "wykryto" if active else "brak alarmu"
+                _pill(p, 16, H - 77 + 32 * i, f"{ALARM_LABELS[key]} · {state}",
+                      "#16372f" if active else "#263246", OV_OK if active else OV_NEU,
+                      11, QFont.Medium, pad=11, height=28, radius=5)
+        elif active_conf is not None:
             _pill(p, 16, H - 45, f"●  Światła ostrzegawcze: aktywne  ·  {active_conf * 100:.0f}%", "#16372f", OV_OK,
                   12, QFont.Medium, pad=11, height=29, radius=5)
         elif self.objs:
@@ -647,7 +681,8 @@ class Player(QWidget):
         self.index += 1
         objs = self.log.frames[self.index] if self.index < len(self.log.frames) else []
         t = self.index / self.log.fps
-        self.canvas.set_frame(bgr_to_qimage(img), objs, f"●  {self.log.path.stem.upper()}   /   {mmss(t)}")
+        self.canvas.set_frame(bgr_to_qimage(img), objs, f"●  {self.log.path.stem.upper()}   /   {mmss(t)}",
+                              self.log.alarms_at(self.index))
         self.lbl_t.setText(mmss(t))
         self.seekbar.set_value(self.index / max(1, self._count() - 1))
         self.position.emit(t)
@@ -1367,7 +1402,7 @@ class MainWindow(QMainWindow):
         self.player = Player()
         self.player.position.connect(self._on_position)
         leftc.addWidget(self.player, 1)
-        tl = frame("card")
+        self.timeline_card = tl = frame("card")
         tl.setFixedHeight(132)
         tl.setStyleSheet("QFrame#card { border-radius:12px; }")
         tv = QVBoxLayout(tl)
@@ -1507,7 +1542,8 @@ class MainWindow(QMainWindow):
             lg.setStyleSheet(f"font-size:10px; color:{type_color(vt)}; background:transparent;")
             lg.setProperty("vtype", vt)
             self.legend.addWidget(lg)
-        self.timeline.set_data(events, log.duration_s)
+        self.timeline_card.setFixedHeight(132 + 20 * len(log.alarms))
+        self.timeline.set_data(events, log.duration_s, log.alarms)
         self.player.load(log)
         self.go("results")
 

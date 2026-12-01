@@ -113,6 +113,9 @@ class EdgeConfig:
     lamp_conf: float = 0.25
     detector_model: str = "yolo11n_int8_openvino_model/yolo11n.xml"
     min_updates: int = 1   # temporal decisions a track needs before it may raise an alarm
+    min_samples: int | None = None  # defaults to half of the exported temporal window
+    emergency_threshold: float = 0.5
+    warning_lights_threshold: float = 0.5
 
 
 
@@ -131,6 +134,8 @@ TUNED_A = {
     "tcn_lab": {
         "detector_model": _VEHICLE_DETECTOR,
         "threshold": 0.45,
+        "emergency_threshold": 0.85,
+        "warning_lights_threshold": 0.55,
         "attack": 1,
         "release": 12,
         "min_updates": 4,
@@ -158,15 +163,24 @@ def tuned_config(variant: str, temporal: str, **kwargs) -> EdgeConfig:
     return cfg
 
 @dataclass
+class _AlarmState:
+    """Hysteresis state for one score on one track."""
+
+    above: int = 0
+    below: int = 0
+    active: bool = False
+
+
+@dataclass
 class _TrackBuffer:
     """Fixed-length sliding window of per-frame features of one track."""
 
     feats: deque = field(default_factory=lambda: deque(maxlen=WINDOW))
     masks: deque = field(default_factory=lambda: deque(maxlen=WINDOW))
     flash: deque = field(default_factory=lambda: deque(maxlen=WINDOW))
-    above: int = 0
-    below: int = 0
-    active: bool = False
+    combined: _AlarmState = field(default_factory=_AlarmState)
+    emergency: _AlarmState = field(default_factory=_AlarmState)
+    warning_lights: _AlarmState = field(default_factory=_AlarmState)
     score: float = 0.0
     vehicle_type: int = CIVILIAN
     p_emergency: float = 0.0
@@ -246,15 +260,15 @@ class _BaseEdgeDetector:
         self.timings = {"detect": time.perf_counter() - t0, "flash": 0.0, "type": 0.0, "decision": 0.0}
         return tracks[: self.cfg.max_tracks]
 
-    def _hysteresis(self, st, score: float) -> None:
-        """Asymmetric hysteresis on a per-track decision score."""
-        if score >= self.cfg.threshold:
+    def _hysteresis(self, st: _AlarmState, score: float, threshold: float, ready: bool) -> None:
+        """Asymmetric hysteresis on one per-track score."""
+        if score >= threshold:
             st.above += 1
             st.below = 0
         else:
             st.below += 1
             st.above = 0
-        if not st.active and st.above >= self.cfg.attack and getattr(st, "updates", self.cfg.min_updates) >= self.cfg.min_updates:
+        if not st.active and st.above >= self.cfg.attack and ready:
             st.active = True
         elif st.active and st.below >= self.cfg.release:
             st.active = False
@@ -267,6 +281,8 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
 
     def __init__(self, cfg: EdgeConfig) -> None:
         """Compile the embedding (NPU/static batch) and temporal (CPU) models."""
+        if not np.isfinite(cfg.sample_fps) or cfg.sample_fps <= 0:
+            raise ValueError("sample_fps must be a positive, finite number")
         super().__init__(cfg)
         self.embed, self.embed_device = compile_with_fallback(cfg.models_dir / "student_int8.xml", cfg.embed_device)
         self.embed_req = self.embed.create_infer_request()
@@ -275,9 +291,27 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
         self.temporal_req = self.temporal.create_infer_request()
         # Window length is a property of the exported temporal model.
         self.window = int(self.temporal.input(0).get_partial_shape()[1].get_length())
+        self.min_samples = max(1, self.window // 2) if cfg.min_samples is None else cfg.min_samples
+        if not 1 <= self.min_samples <= self.window:
+            raise ValueError(f"min_samples must be between 1 and {self.window}")
         self.flash = FlashAnalyzer()
         self.pool = ThreadPoolExecutor(max_workers=4)
         self.buffers: dict[int, _TrackBuffer] = {}
+
+    @property
+    def independent_alerts(self) -> tuple[bool, bool]:
+        """Return the vehicle and warning-lights alarms for the latest frame."""
+        return (
+            any(track["emergency_vehicle_detected"] for track in self.track_debug.values()),
+            any(track["warning_lights_detected"] for track in self.track_debug.values()),
+        )
+
+    def _update_alarms(self, buf: _TrackBuffer) -> None:
+        """Update each alarm from its own evidence."""
+        ready_to_alarm = buf.updates >= self.cfg.min_updates
+        self._hysteresis(buf.combined, buf.score, self.cfg.threshold, ready_to_alarm)
+        self._hysteresis(buf.emergency, buf.p_emergency, self.cfg.emergency_threshold, True)
+        self._hysteresis(buf.warning_lights, buf.p_light, self.cfg.warning_lights_threshold, ready_to_alarm)
 
     def _new_buffer(self) -> _TrackBuffer:
         """Track buffer sized to the temporal window of the loaded model."""
@@ -288,6 +322,7 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
         """Reset tracker and buffers."""
         super().start_video(fps)
         self.buffers = {}
+        self.track_debug = {}
 
     def _embed(self, crops: list[np.ndarray]) -> np.ndarray:
         """Embed crops with the static-batch model (padded to ``embed_batch``)."""
@@ -334,7 +369,7 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
                 buf.masks.append(1.0)
                 buf.flash.append(grid)
                 buf.trace.append(float(f[:3].sum()))
-                if len(buf.feats) >= self.window // 2:
+                if len(buf.feats) >= self.min_samples:
                     ready.append(t.track_id)
             if ready:
                 x = np.zeros((len(ready), self.window, emb.shape[1] + 6), np.float32)
@@ -359,7 +394,7 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
                     em = pt[i].copy()
                     em[CIVILIAN] = -1
                     buf.vehicle_type = int(em.argmax())
-                    self._hysteresis(buf, buf.score)
+                    self._update_alarms(buf)
                 self.timings["decision"] = time.perf_counter() - t2
         out = []
         self.track_debug = {}
@@ -367,14 +402,16 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
             buf = self.buffers.get(t.track_id)
             if buf is not None:
                 self.track_debug[t.track_id] = {
-                    "box": t.box, "det_conf": t.score, "type": VEHICLE_TYPES[buf.vehicle_type] if buf.active else None,
+                    "box": t.box, "det_conf": t.score, "type": VEHICLE_TYPES[buf.vehicle_type] if buf.combined.active else None,
                     "type_conf": buf.score, "score": buf.score, "level": buf.trace[-1] if buf.trace else 0.0,
-                    "color": None, "transitions": 0, "flashing": buf.score >= self.cfg.threshold, "alternating": False, "active": buf.active,
+                    "color": None, "transitions": 0, "flashing": buf.score >= self.cfg.threshold, "alternating": False, "active": buf.combined.active,
                     # Two independent assessments (shown separately by the GUI).
                     "assessed": buf.assessed, "emergency_type": VEHICLE_TYPES[buf.vehicle_type],
                     "emergency_prob": buf.p_emergency, "light_prob": buf.p_light, "updates": buf.updates,
+                    "emergency_vehicle_detected": buf.emergency.active,
+                    "warning_lights_detected": buf.warning_lights.active,
                 }
-            if buf is None or not buf.active:
+            if buf is None or not buf.combined.active:
                 continue
             rect = expand_box(t.box, size)
             bar = self._lamp_box(frame, t)

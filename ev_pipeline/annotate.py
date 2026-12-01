@@ -113,11 +113,18 @@ def draw_hud(frame: np.ndarray, result: FrameResult, current_fps: float, average
     for i, line in enumerate(lines):
         y = pad + line_height * (i + 1) - sizes[i][1] - pad // 2
         cv2.putText(frame, line, (pad, y), FONT, scale, COLOR_TEXT, thickness, cv2.LINE_AA)
-    if result.emergency_active:
-        status, color = f"EMERGENCY ACTIVE ({len(result.vehicles)})", COLOR_ALERT
-    else:
-        status, color = "No active emergency vehicle", COLOR_CLEAR
-    draw_label(frame, status, (0, panel_h + line_height + pad), color, scale, thickness)
+    if result.emergency_vehicle_detected is None and result.warning_lights_detected is None:
+        status = f"EMERGENCY ACTIVE ({len(result.vehicles)})" if result.emergency_active else "No active emergency vehicle"
+        color = COLOR_ALERT if result.emergency_active else COLOR_CLEAR
+        draw_label(frame, status, (0, panel_h + line_height + pad), color, scale, thickness)
+        return
+    for i, (name, active) in enumerate((
+        ("Emergency vehicle", result.emergency_vehicle_detected),
+        ("Warning lights on", result.warning_lights_detected),
+    ), 1):
+        color = COLOR_ALERT if active else COLOR_CLEAR
+        state = "unavailable" if active is None else ("detected" if active else "no alert")
+        draw_label(frame, f"{name}: {state}", (0, panel_h + i * (line_height + pad)), color, scale, thickness)
 
 
 def annotate_frame(frame: np.ndarray, result: FrameResult, current_fps: float, average_fps: float) -> np.ndarray:

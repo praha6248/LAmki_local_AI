@@ -15,6 +15,8 @@ from ev_pipeline.cascade import (
 from ev_pipeline.detection import Detection, FrameResult
 from ev_pipeline.flash import NUM_FLASH_FEATURES, FlashAnalyzer
 from ev_pipeline.tracking import VehicleTracker
+from ev_pipeline.variants import EdgeConfig, EmbeddingTemporalDetector, _TrackBuffer
+from src.evd.report import AnalysisLog
 
 
 def _vehicle(lamp_on: bool, color=(255, 60, 0)) -> np.ndarray:
@@ -108,3 +110,43 @@ def test_temporal_models_mask(kind):
         t, l, a = model(x, m)
     assert t.shape == (2, 5) and l.shape == (2,) and a.shape == (2, 16)
     assert float(a[0, :6].sum()) < 1e-3
+
+
+@pytest.mark.parametrize(("vehicle_score", "lights_score", "expected"), [
+    (0.9, 0.1, (True, False, False)),
+    (0.1, 0.9, (False, True, False)),
+    (0.9, 0.9, (True, True, True)),
+    (0.1, 0.1, (False, False, False)),
+])
+def test_temporal_alarms_are_independent(vehicle_score, lights_score, expected):
+    detector = EmbeddingTemporalDetector.__new__(EmbeddingTemporalDetector)
+    detector.cfg = EdgeConfig(threshold=0.45, attack=1, release=2, min_updates=4)
+    track = _TrackBuffer(p_emergency=vehicle_score, p_light=lights_score, score=vehicle_score * lights_score)
+    for count in range(1, 5):
+        track.updates = count
+        detector._update_alarms(track)
+        if count < 4:
+            assert track.emergency.active is expected[0]
+            assert not track.warning_lights.active
+    assert (track.emergency.active, track.warning_lights.active, track.combined.active) == expected
+
+    track.p_emergency = track.p_light = track.score = 0.0
+    detector._update_alarms(track)
+    assert (track.emergency.active, track.warning_lights.active, track.combined.active) == expected
+    detector._update_alarms(track)
+    assert not (track.emergency.active or track.warning_lights.active or track.combined.active)
+
+
+def test_report_keeps_separate_alarm_intervals():
+    log = AnalysisLog("clip.mp4")
+    for frame, (vehicle, lights) in enumerate([(True, False), (True, True), (False, True), (False, False)]):
+        result = FrameResult(frame, frame * 100, emergency_vehicle_detected=vehicle, warning_lights_detected=lights)
+        log.add({**result.to_dict(), "t_s": frame / 10, "src_fps": 10, "tracks": []})
+
+    report = log.to_report()
+    assert not report["emergency_active"]
+    assert report["alarms"] == {
+        "emergency_vehicle_detected": {"first_s": 0.0, "intervals": [{"start_s": 0.0, "end_s": 0.2}]},
+        "warning_lights_detected": {"first_s": 0.1, "intervals": [{"start_s": 0.1, "end_s": 0.3}]},
+    }
+    assert log.alarms_at(2) == {"emergency_vehicle_detected": False, "warning_lights_detected": True}

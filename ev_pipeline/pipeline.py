@@ -84,12 +84,16 @@ def run_pipeline(config: PipelineConfig, detector: Detector | None = None) -> Pi
             for index, frame in enumerate(source):
                 if config.max_frames is not None and index >= config.max_frames:
                     break
-                vehicles = detector.detect(frame) + editor.detections()
+                vehicles = detector.detect(frame)
+                manual = editor.detections()
+                emergency, lights = getattr(detector, "independent_alerts", (None, None))
                 result = FrameResult(
                     frame_index=index,
                     timestamp_ms=index * frame_period * 1000.0,
-                    vehicles=vehicles,
+                    vehicles=vehicles + manual,
                     pipeline_fps=meter.current,
+                    emergency_vehicle_detected=True if manual else emergency,
+                    warning_lights_detected=lights,
                 )
                 emergency_frames += result.emergency_active
                 annotate_frame(frame, result, meter.current, meter.average)

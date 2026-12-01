@@ -56,6 +56,8 @@ class FrameResult:
     timestamp_ms: float
     vehicles: list[Detection] = field(default_factory=list)
     pipeline_fps: float = 0.0
+    emergency_vehicle_detected: bool | None = None
+    warning_lights_detected: bool | None = None
 
     @property
     def emergency_active(self) -> bool:
@@ -69,6 +71,8 @@ class FrameResult:
             "timestamp_ms": round(self.timestamp_ms, 3),
             "pipeline_fps": round(self.pipeline_fps, 2),
             "emergency_active": self.emergency_active,
+            "emergency_vehicle_detected": self.emergency_vehicle_detected,
+            "warning_lights_detected": self.warning_lights_detected,
             "vehicles": [v.to_dict() for v in self.vehicles],
         }
 
