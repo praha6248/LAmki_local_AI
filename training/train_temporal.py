@@ -218,7 +218,7 @@ def train_one(kind: str, train: dict, valid: dict, args: argparse.Namespace, dev
     m = train["m"]
     in_dim = int(x.shape[2])
     kw: dict = {"in_dim": in_dim}
-    if kind in ("tcn", "tcn2"):
+    if kind in ("tcn", "tcn2", "tcn2d"):
         kw["width"] = args.width
     else:
         kw["hidden"] = args.width // 2
@@ -363,7 +363,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seq", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--models", nargs="+", choices=["tcn", "tcn2"], default=["tcn"])
+    parser.add_argument("--models", nargs="+", choices=["tcn", "tcn2", "tcn2d"], default=["tcn"])
     parser.add_argument("--epochs", type=int, default=60)
     parser.add_argument("--batch", type=int, default=512)
     parser.add_argument("--lr", type=float, default=2e-3)

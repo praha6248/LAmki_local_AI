@@ -8,6 +8,8 @@ photometric flash features (path B). Three encoders are provided:
   vehicle-type head reads the visual embedding while the light-state head sees
   only dynamic / photometric signals (eliminating the static appearance shortcut
   behind high frozen-window FPR);
+  ``tcn2d`` is the same model whose light stream sees only temporal changes
+  (no absolute photometric level), so a static window carries no light evidence;
 * :class:`TemporalGRU` - bidirectional GRU baseline.
 
 All models support post-hoc temperature scaling baked into the forward logits
@@ -146,6 +148,9 @@ class TemporalTwoStreamTCN(_Base):
       ``(1 - cos(e_t, e_{t-1})) * m_t * m_{t-1}``. When frames are static
       (parked or lights-off emergency vehicle), all temporal delta channels
       vanish identically instead of leaking vehicle appearance into ``P(light)``.
+    * ``static_flash=False`` (``tcn2d``) also drops the absolute photometric level
+      ``f_t``: a window frozen on a lit frame then looks exactly like one frozen
+      on an unlit frame.
     """
 
     def __init__(
@@ -155,9 +160,11 @@ class TemporalTwoStreamTCN(_Base):
         width: int = 128,
         dilations: tuple[int, ...] = (1, 2, 4),
         num_types: int = len(VEHICLE_TYPES),
+        static_flash: bool = True,
     ) -> None:
         """Build separate appearance and dynamic-light streams."""
         super().__init__(in_dim)
+        self.static_flash = static_flash
         if in_dim <= embed_dim:
             raise ValueError(f"in_dim ({in_dim}) must exceed embed_dim ({embed_dim})")
         self.embed_dim = embed_dim
@@ -173,8 +180,8 @@ class TemporalTwoStreamTCN(_Base):
             nn.Linear(width, num_types),
         )
 
-        # Stream 2: dynamic light-flicker TCN stream (3 * flash_dim + emb_delta + mask).
-        dyn_in = 3 * self.flash_dim + 2
+        # Stream 2: dynamic light-flicker TCN stream ((3 or 2) * flash_dim + emb_delta + mask).
+        dyn_in = (3 if static_flash else 2) * self.flash_dim + 2
         self.light_proj = nn.Conv1d(dyn_in, width, 1)
         self.light_blocks = nn.ModuleList(
             nn.Sequential(
@@ -212,7 +219,8 @@ class TemporalTwoStreamTCN(_Base):
         emb_delta = torch.zeros_like(m)
         emb_delta[:, 1:] = (1.0 - cos_step).clamp_min(0.0) * pair_m * 10.0
 
-        dyn = torch.cat([f, df, f_centered, emb_delta.unsqueeze(-1), m.unsqueeze(-1)], dim=-1)
+        parts = [f, df, f_centered] if self.static_flash else [df, f_centered]
+        dyn = torch.cat([*parts, emb_delta.unsqueeze(-1), m.unsqueeze(-1)], dim=-1)
         return dyn.transpose(1, 2)
 
     def forward(self, x: torch.Tensor, mask: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -262,11 +270,13 @@ class TemporalGRU(_Base):
 
 
 def build_temporal(kind: str, **kwargs) -> _Base:
-    """Create a temporal model by name (``tcn``, ``tcn2`` or ``gru``)."""
+    """Create a temporal model by name (``tcn``, ``tcn2``, ``tcn2d`` or ``gru``)."""
     if kind == "tcn":
         return TemporalTCN(**kwargs)
     if kind == "tcn2":
         return TemporalTwoStreamTCN(**kwargs)
+    if kind == "tcn2d":
+        return TemporalTwoStreamTCN(static_flash=False, **kwargs)
     if kind == "gru":
         return TemporalGRU(**kwargs)
     raise ValueError(f"unknown temporal model: {kind}")
@@ -288,9 +298,9 @@ def from_checkpoint(ckpt: dict) -> _Base:
     kind, width = ckpt["kind"], ckpt.get("width", 128)
     in_dim = int(ckpt.get("in_dim", ckpt["state_dict"]["feat_mean"].numel()))
     kwargs: dict = {"in_dim": in_dim}
-    if kind in ("tcn", "tcn2"):
+    if kind in ("tcn", "tcn2", "tcn2d"):
         kwargs["width"] = width
-        if kind == "tcn2":
+        if kind in ("tcn2", "tcn2d"):
             kwargs["embed_dim"] = int(ckpt.get("embed_dim", EMBED_DIM))
     else:
         kwargs["hidden"] = width // 2
