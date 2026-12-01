@@ -1,0 +1,42 @@
+[project]
+name = "lamki-local-ai"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Lucjan Butko", email = "lucjan.butko@zelkowo.net" }
+]
+requires-python = ">=3.11"
+dependencies = [
+    "av>=18.1.1",
+    "lap>=0.5.14",
+    "matplotlib>=3.11.2",
+    "nncf>=3.5.0",
+    "numpy>=2.4.6",
+    "opencv-python>=5.1.0.95",
+    "openvino>=2026.5.0",
+    "pandas>=3.1.2",
+    "pyyaml>=6.0.4",
+    "scikit-learn>=1.9.1",
+    "scipy>=1.17.1",
+    "ultralytics>=8.4.224",
+]
+
+[project.scripts]
+lamki-local-ai = "lamki_local_ai:main"
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu" }]
+torchvision = [{ index = "pytorch-cpu" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv]
+package = false

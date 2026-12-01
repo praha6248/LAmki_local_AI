@@ -1,0 +1,55 @@
+# ── Python ──────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+
+# ── uv / venv ───────────────────────────────────────────────
+.venv/
+# uv.lock JEST commitowany - to on gwarantuje powtarzalność
+
+# ── dane (duże, nie do repo) ────────────────────────────────
+data/raw/*
+data/dumps/*
+data/calib/*
+!data/raw/.gitkeep
+!data/dumps/.gitkeep
+!data/calib/.gitkeep
+
+# ── etykiety ZOSTAJĄ w repo (małe, cenne, nieodtwarzalne) ───
+!data/labels/
+!data/labels/**
+
+# ── modele i wagi ───────────────────────────────────────────
+models/*
+!models/.gitkeep
+*.pt
+*.onnx
+*.xml
+*.bin
+*.blob
+
+# ── cache kompilacji OpenVINO ───────────────────────────────
+ov_cache/
+.ov_cache/
+
+# ── wyjścia ─────────────────────────────────────────────────
+outputs/*
+!outputs/.gitkeep
+*.mp4
+*.avi
+*.mkv
+*.jsonl
+
+# ── notebooki ───────────────────────────────────────────────
+.ipynb_checkpoints/
+notebooks/*.ipynb
+
+# ── IDE / OS ────────────────────────────────────────────────
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
