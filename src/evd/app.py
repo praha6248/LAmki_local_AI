@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 # Qt must be imported BEFORE cv2 (opencv-python sets its own Qt plugin path)
-from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QObject, QPoint, QPointF, QRectF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import (QAction, QActionGroup, QColor, QFont, QFontDatabase, QFontMetrics, QImage, QKeySequence, QPainter,
                            QPainterPath, QPen, QResizeEvent)
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
@@ -32,7 +32,7 @@ import numpy as np  # noqa: E402
 if _qt_plugin_env is None:
     os.environ.pop("QT_QPA_PLATFORM_PLUGIN_PATH", None)
 
-from .report import (ALARM_LABELS, LIGHT_ACTIVE, LIGHT_INACTIVE, LIGHT_UNKNOWN, SHORT_NAMES, TYPE_NAMES,  # noqa: E402
+from .report import (LIGHT_ACTIVE, LIGHT_INACTIVE, LIGHT_UNKNOWN, TYPE_NAMES,  # noqa: E402
                      AnalysisLog)
 
 from ev_pipeline.gui_backend import GuiPipeline  # noqa: E402
@@ -182,6 +182,8 @@ QPushButton#playerTxt::menu-indicator {{ image:none; width:0; }}
 QMenu {{ background:{t['card']}; color:{t['text']}; border:1px solid {t['line']}; border-radius:8px; padding:4px; }}
 QMenu::item {{ padding:6px 24px 6px 12px; border-radius:6px; }}
 QMenu::item:selected {{ background:{t['status_bg']}; }}
+QFrame#sectionHead {{ background:transparent; border-radius:6px; }}
+QFrame#sectionHead:hover {{ background:{t['status_bg']}; }}
 QFrame#toast {{ background:{t['card_alt']}; border:1px solid {t['line']}; border-radius:10px; }}
 QPushButton#rowDel {{ background:transparent; border:0; border-radius:6px; color:{t['faint']}; font-size:13px; }}
 QPushButton#rowDel:hover {{ background:{t['warn_bg']}; color:{t['warn_fg']}; }}
@@ -382,10 +384,13 @@ class Timeline(QWidget):
     """Detection timeline: one coloured interval per event, playhead, time ticks; click to seek."""
 
     seek = Signal(float)
+    resized = Signal()
+    LABELS = {"emergency_vehicle_detected": "Pojazd", "warning_lights_detected": "Światła"}
 
     def __init__(self):
         """Create an empty timeline."""
         super().__init__()
+        self.span: tuple[float, float] | None = None   # track x-range (aligned with the player's seek bar)
         self.setMinimumHeight(68)
         self.setCursor(Qt.PointingHandCursor)
         self.events: list[dict] = []
@@ -401,9 +406,25 @@ class Timeline(QWidget):
         font = QFont(self.font())
         font.setPixelSize(11)
         metrics = QFontMetrics(font)
-        self.gutter = max((metrics.horizontalAdvance(ALARM_LABELS[key]) + 12 for key in alarms), default=0)
+        self.gutter = max((metrics.horizontalAdvance(self.LABELS.get(key, key)) + 12 for key in alarms), default=0)
         self.setMinimumHeight(68 + 20 * len(alarms))
         self.update()
+
+    def set_span(self, x0: float, x1: float) -> None:
+        """Draw the time axis between ``x0`` and ``x1`` (widget coordinates)."""
+        if (x0, x1) != self.span:
+            self.span = (x0, x1)
+            self.update()
+
+    def _track(self) -> tuple[float, float]:
+        if self.span and self.span[1] - self.span[0] > 20:
+            return self.span[0], self.span[1] - self.span[0]
+        return self.gutter, max(1, self.width() - self.gutter)
+
+    def resizeEvent(self, e):  # noqa: N802
+        """Ask the owner to realign the track."""
+        super().resizeEvent(e)
+        self.resized.emit()
 
     def set_pos(self, t: float) -> None:
         """Move the playhead."""
@@ -414,8 +435,7 @@ class Timeline(QWidget):
         """Draw the event track, intervals, playhead and tick labels."""
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        left = self.gutter
-        w = max(1, self.width() - left)
+        left, w = self._track()
         top = 13 + 20 * len(self.alarms)
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(T["track_bg"]))
@@ -426,7 +446,7 @@ class Timeline(QWidget):
         for i, (key, intervals) in enumerate(self.alarms.items()):
             y = 4 + 20 * i
             p.setPen(QColor(T["muted"]))
-            p.drawText(QRectF(0, y, left - 6, 14), Qt.AlignVCenter, ALARM_LABELS[key])
+            p.drawText(QRectF(0, y, left - 8, 14), Qt.AlignVCenter | Qt.AlignRight, self.LABELS.get(key, key))
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(T["track_bg"]))
             p.drawRoundedRect(QRectF(left, y, w, 14), 3, 3)
@@ -464,13 +484,13 @@ class Timeline(QWidget):
             t = self.duration * i / n
             s = mmss(t)
             tw = fm.horizontalAdvance(s)
-            tx = left + min(max(0, w * i / n - (0 if i == 0 else tw / 2)), w - tw)
+            tx = left + min(max(0, w * i / n - tw / 2), w - tw)
             p.drawText(QPointF(tx, top + 53), s)
 
     def mousePressEvent(self, e):  # noqa: N802
         """Seek to the clicked time."""
-        width = max(1, self.width() - self.gutter)
-        relative = (e.position().x() - self.gutter) / width
+        left, width = self._track()
+        relative = (e.position().x() - left) / width
         self.seek.emit(self.duration * max(0.0, min(1.0, relative)))
 
     mouseMoveEvent = mousePressEvent
@@ -579,6 +599,7 @@ class Player(QWidget):
 
     position = Signal(float)
     live_paused = Signal(bool)   # live mode: the user paused (True) or resumed (False) the analysis
+    resized = Signal()
 
     def __init__(self):
         """Create the player and its control bar."""
@@ -657,6 +678,7 @@ class Player(QWidget):
             w, h = self.log.size if self.log and all(self.log.size) else (16, 9)
             self.canvas.setFixedHeight(max(240, min(int(self.width() * h / w), self.max_video_h)))
         super().resizeEvent(e)
+        self.resized.emit()
 
     def start_live(self, log: AnalysisLog) -> None:
         """Show the frames of a running analysis as they arrive."""
@@ -1233,12 +1255,11 @@ class MainWindow(QMainWindow):
         th.setSpacing(24)
         th.addWidget(label("Oś czasu wykryć", "h8"))
         th.addStretch(1)
-        self.legend = QHBoxLayout()
-        self.legend.setSpacing(24)
-        th.addLayout(self.legend)
         tv.addLayout(th)
         self.timeline = Timeline()
         self.timeline.seek.connect(lambda t: self.player.seek_time(t))
+        self.timeline.resized.connect(self._sync_timeline)
+        self.player.resized.connect(self._sync_timeline)
         tv.addWidget(self.timeline, 1)
         cv.addWidget(tl)
         cv.addStretch(1)
@@ -1263,54 +1284,57 @@ class MainWindow(QMainWindow):
         self.res_right = right = frame("card")
         right.setFixedWidth(348)
         rv = QVBoxLayout(right)
-        rv.setContentsMargins(16, 8, 16, 16)
-        rv.setSpacing(0)
+        rv.setContentsMargins(16, 12, 12, 16)
+        rv.setSpacing(4)
+        rh = QHBoxLayout()
+        rh.addWidget(label("Szczegóły", "h8"))
+        rh.addStretch(1)
+        rh.addWidget(self._panel_btn("›", "Schowaj panel szczegółów", lambda: self._toggle_panel("right")))
+        rv.addLayout(rh)
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
         self.tabs.tabBar().setDrawBase(False)
-        self.tabs.setCornerWidget(self._panel_btn("›", "Schowaj panel parametrów", lambda: self._toggle_panel("right")),
-                                  Qt.TopRightCorner)
 
         params = QWidget()
         params.setObjectName("eventsBox")
         params.setStyleSheet("QWidget#eventsBox { background:transparent; }")
         pv = QVBoxLayout(params)
-        pv.setContentsMargins(0, 16, 0, 0)
-        pv.setSpacing(0)
+        pv.setContentsMargins(0, 16, 4, 0)
+        pv.setSpacing(16)
         self.res_verdict = label("—", "pillNeu")
         pv.addWidget(self.res_verdict, 0, Qt.AlignLeft)
-        pv.addSpacing(16)
         self.kv = {}
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(16)
-        grid.setVerticalSpacing(8)
-        for i, (key, text) in enumerate((("vehicles", "Pojazdy służb"), ("lights", "Światła aktywne"),
-                                         ("alarm_v", "Alarm pojazdu od"), ("alarm_l", "Alarm świateł od"),
-                                         ("fps", "Średni FPS"), ("length", "Długość"), ("size", "Rozdzielczość"),
-                                         ("method", "Metoda"))):
-            grid.addWidget(label(text, "kvKey"), i, 0)
-            val = tabular(label("—", "kvVal"))
-            grid.addWidget(val, i, 1)
-            self.kv[key] = val
-        grid.setColumnStretch(1, 1)
-        pv.addLayout(grid)
-        pv.addSpacing(24)
-        pv.addWidget(label("Wykrycia", "h8"))
-        pv.addSpacing(4)
-        pv.addWidget(label("Kliknij, aby przejść do tego momentu.", "small"))
-        pv.addSpacing(8)
+        groups = (("Wynik", (("vehicles", "Pojazdy służb"), ("lights", "Światła aktywne"))),
+                  ("Pierwszy alarm", (("alarm_v", "Pojazd uprzywilejowany"), ("alarm_l", "Światła ostrzegawcze"))),
+                  ("Nagranie", (("length", "Długość"), ("frames", "Klatki"), ("size", "Rozdzielczość"),
+                                ("fps", "Średni FPS"), ("method", "Metoda"))))
+        for title, rows in groups:
+            body = QWidget()
+            grid = QGridLayout(body)
+            grid.setContentsMargins(0, 0, 0, 0)
+            grid.setHorizontalSpacing(16)
+            grid.setVerticalSpacing(8)
+            for i, (key, text) in enumerate(rows):
+                grid.addWidget(label(text, "kvKey"), i, 0)
+                val = tabular(label("—", "kvVal"))
+                val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                grid.addWidget(val, i, 1)
+                self.kv[key] = val
+            grid.setColumnStretch(0, 1)
+            pv.addWidget(self._section(title, body))
         self.events_box = QWidget()
-        self.events_box.setObjectName("eventsBox")
-        self.events_box.setStyleSheet("QWidget#eventsBox { background:transparent; }")
         self.events_lay = QVBoxLayout(self.events_box)
         self.events_lay.setContentsMargins(0, 0, 0, 0)
         self.events_lay.setSpacing(8)
-        es = QScrollArea()
-        es.setWidgetResizable(True)
-        es.setWidget(self.events_box)
-        es.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background:transparent; }")
-        pv.addWidget(es, 1)
-        self.tabs.addTab(params, "Parametry")
+        self.events_section = self._section("Wykrycia", self.events_box)
+        self.events_section.setToolTip("Kliknij wykrycie, aby przejść do tego momentu")
+        pv.addWidget(self.events_section)
+        pv.addStretch(1)
+        ps = QScrollArea()
+        ps.setWidgetResizable(True)
+        ps.setWidget(params)
+        ps.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background:transparent; }")
+        self.tabs.addTab(ps, "Parametry")
 
         mono = QFontDatabase.systemFont(QFontDatabase.FixedFont)
         fj = QWidget()
@@ -1338,11 +1362,41 @@ class MainWindow(QMainWindow):
         rjv.addWidget(self.json_report, 1)
         self.tabs.addTab(rj, "Raport JSON")
         rv.addWidget(self.tabs, 1)
-        self.right_strip = self._panel_strip("‹", "Pokaż parametry i JSON", lambda: self._toggle_panel("right"))
+        self.right_strip = self._panel_strip("‹", "Pokaż szczegóły", lambda: self._toggle_panel("right"))
         row.addWidget(right)
         row.addWidget(self.right_strip)
         self.event_cards: list[tuple[QFrame, dict]] = []
         return page
+
+    def _section(self, title: str, body: QWidget) -> QWidget:
+        """Section with a clickable header that hides or shows its content (state kept for the session)."""
+        box = QWidget()
+        v = QVBoxLayout(box)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(8)
+        head = Clickable()
+        head.setObjectName("sectionHead")
+        head.setCursor(Qt.PointingHandCursor)
+        h = QHBoxLayout(head)
+        h.setContentsMargins(0, 4, 0, 4)
+        h.setSpacing(8)
+        chev = label("▾", "colHead")
+        chev.setFixedWidth(12)
+        h.addWidget(chev)
+        name = label(title.upper(), "colHead")
+        h.addWidget(name)
+        h.addStretch(1)
+        v.addWidget(head)
+        v.addWidget(body)
+        box.title_label = name   # lets show_results add a count to "Wykrycia"
+
+        def toggle():
+            body.setVisible(not body.isVisible())
+            chev.setText("▾" if body.isVisible() else "▸")
+            head.setToolTip("" if body.isVisible() else "Rozwiń")
+
+        head.clicked.connect(toggle)
+        return box
 
     def _panel_btn(self, text: str, tip: str, fn) -> QPushButton:
         b = QPushButton(text)
@@ -1446,39 +1500,34 @@ class MainWindow(QMainWindow):
 
 
     def _event_card(self, e: dict) -> QFrame:
+        """One detected emergency vehicle: type and time, then both independent assessments."""
         card = Clickable()
         card.setObjectName("event")
-        card.setFixedHeight(114)
         card.setCursor(Qt.PointingHandCursor)
+        card.setToolTip("Przejdź do tego momentu")
         card.clicked.connect(lambda: self.player.seek_time(e["start_s"]))
         v = QVBoxLayout(card)
-        v.setContentsMargins(12, 10, 12, 6)
-        v.setSpacing(0)
+        v.setContentsMargins(12, 10, 12, 12)
+        v.setSpacing(8)
         top = QHBoxLayout()
         top.addWidget(label(e["type_name"], "h8"))
         top.addStretch(1)
-        top.addWidget(label(f"{e['type_conf'] * 100:.0f}%", "pct"))
+        top.addWidget(tabular(label(f"{mmss(e['start_s'])} – {mmss(e['end_s'])}", "small")))
         v.addLayout(top)
-        v.addSpacing(8)
-        v.addWidget(label(f"{mmss(e['start_s'])} – {mmss(e['end_s'])}  ·  Pewność typu pojazdu", "tiny"))
-        v.addSpacing(9)
-        role, text = {LIGHT_ACTIVE: ("stateOk", "Światła: Aktywne"), LIGHT_INACTIVE: ("stateNeu", "Światła: Nieaktywne"),
-                      LIGHT_UNKNOWN: ("stateWarn", "Światła: Nie można ocenić")}[e["light"]]
-        st = frame(role)
-        st.setFixedHeight(31)
-        sl = QHBoxLayout(st)
-        sl.setContentsMargins(10, 0, 12, 0)
-        a = QLabel(text)
-        a.setStyleSheet("font-size:11px; font-weight:500;")
-        b = QLabel("—" if e["light_conf"] is None else f"{e['light_conf'] * 100:.0f}%")
-        b.setStyleSheet("font-size:11px; font-weight:600;")
-        sl.addWidget(a)
-        sl.addStretch(1)
-        sl.addWidget(b)
-        v.addWidget(st)
-        v.addSpacing(5)
-        v.addWidget(label("Widoczność świateł niewystarczająca" if e["light"] == LIGHT_UNKNOWN
-                          else "Ocena świateł w całym oznaczonym przedziale", "micro"))
+        chips = QHBoxLayout()
+        chips.setSpacing(8)
+        typ = label(f"Typ  {e['type_conf'] * 100:.0f}%", "pillNeu")
+        typ.setToolTip("Pewność typu pojazdu")
+        chips.addWidget(typ)
+        role, text = {LIGHT_ACTIVE: ("pillOk", "●  Światła aktywne"), LIGHT_INACTIVE: ("pillNeu", "○  Światła wyłączone"),
+                      LIGHT_UNKNOWN: ("pillWarn", "?  Światła: brak oceny")}[e["light"]]
+        conf = "" if e["light_conf"] is None else f"  {e['light_conf'] * 100:.0f}%"
+        lights = label(text + conf, role)
+        lights.setToolTip("Za mało widocznych klatek, by ocenić światła" if e["light"] == LIGHT_UNKNOWN
+                          else "Pewność oceny świateł")
+        chips.addWidget(lights)
+        chips.addStretch(1)
+        v.addLayout(chips)
         return card
 
     def show_results(self, log: AnalysisLog) -> None:
@@ -1504,7 +1553,7 @@ class MainWindow(QMainWindow):
                          ("alarm_l", "—" if first.get("warning_lights_detected") is None
                           else mmss(first["warning_lights_detected"])),
                          ("fps", f"{fps:.1f}" if fps else "—"),
-                         ("length", f"{mmss(log.duration_s)}  ·  {frames} klatek"),
+                         ("length", mmss(log.duration_s)), ("frames", str(frames)),
                          ("size", f"{w} × {h}"), ("method", log.method or MODEL_NAME)):
             self.kv[key].setText(val)
         while self.events_lay.count():
@@ -1518,16 +1567,7 @@ class MainWindow(QMainWindow):
             self.event_cards.append((c, e))
         if not events:
             self.events_lay.addWidget(label("W tym nagraniu nie wykryto pojazdów służb.", "body12", wrap=True))
-        self.events_lay.addStretch(1)
-        while self.legend.count():
-            it = self.legend.takeAt(0)
-            if it.widget():
-                it.widget().deleteLater()
-        for vt in dict.fromkeys(e["type"] for e in events):
-            lg = QLabel(f"● {SHORT_NAMES.get(vt, vt)}")
-            lg.setStyleSheet(f"font-size:10px; color:{type_color(vt)}; background:transparent;")
-            lg.setProperty("vtype", vt)
-            self.legend.addWidget(lg)
+        self.events_section.title_label.setText(f"WYKRYCIA ({len(events)})")
         self.timeline_card.setFixedHeight(132 + 20 * len(log.alarms))
         self.timeline.set_data(events, log.duration_s, log.alarms)
         # JSON: the per-frame output of the pipeline and the report of the whole recording
@@ -1542,9 +1582,18 @@ class MainWindow(QMainWindow):
         self.json_report_lbl.setText(log.outputs.get("report", ""))
         self.player.load(log)
         self._fit_report_video()
+        QTimer.singleShot(0, self._sync_timeline)
         self._show_frame_json(0)
         self._mark_selected()
         self.go("results")
+
+    def _sync_timeline(self) -> None:
+        """Put the timeline track exactly under the seek bar of the video, so both time axes line up."""
+        sb = self.player.seekbar
+        if not (sb.isVisible() and self.timeline.isVisible()):
+            return
+        x0 = self.timeline.mapFromGlobal(sb.mapToGlobal(QPoint(0, 0))).x()
+        self.timeline.set_span(x0, x0 + sb.width())
 
     def _fit_report_video(self) -> None:
         """Largest video that still leaves room for the timeline without scrolling."""
@@ -1689,10 +1738,6 @@ class MainWindow(QMainWindow):
         for m, b in self.theme_btns.items():
             b.setProperty("selected", m == mode)
             repolish(b)
-        for i in range(self.legend.count()):
-            w = self.legend.itemAt(i).widget()
-            if w is not None:
-                w.setStyleSheet(f"font-size:10px; color:{type_color(w.property('vtype'))}; background:transparent;")
         self.update()
         for w in self.findChildren(QWidget):
             w.update()
