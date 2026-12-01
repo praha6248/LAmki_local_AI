@@ -28,6 +28,7 @@ import argparse
 import json
 import os
 import queue
+import shutil
 import subprocess
 import sys
 import time
@@ -38,6 +39,9 @@ import cv2
 import imageio_ffmpeg
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from signal_controller import SignalController  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 W, H, FPS = 1280, 720, 30
@@ -57,7 +61,7 @@ FONT_B = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 class DetectorProcess:
     """Detector in a separate interpreter; one JSON result per frame sent."""
 
-    def __init__(self, python: str, factory: str | None, models_dir: str | None, log_path: Path):
+    def __init__(self, python: str, factory: str | None, models_dir: str | None, log_path: Path, edge: dict | None = None):
         cmd = [python, "-u", str(Path(__file__).with_name("detector_worker.py"))]
         if factory:
             cmd += ["--factory", factory]
@@ -65,7 +69,10 @@ class DetectorProcess:
             cmd += ["--models-dir", models_dir]
         self.err = open(log_path, "w")
         self.p = subprocess.Popen(cmd, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err)
-        self.p.stdin.write((json.dumps({"width": W, "height": H, "fps": FPS}) + "\n").encode())
+        hdr = {"width": W, "height": H, "fps": FPS}
+        if edge:
+            hdr["edge"] = edge
+        self.p.stdin.write((json.dumps(hdr) + "\n").encode())
         self.p.stdin.flush()
         ready = self.p.stdout.readline()
         if not ready:
@@ -89,78 +96,96 @@ class DetectorProcess:
         self.err.close()
 
 
-# ----------------------------------------------------------------------------- signal controller
-class SignalController:
-    """Fixed-time cycle over the junction's signal heads plus emergency preemption.
+# ----------------------------------------------------------------------------- MQTT plumbing
+def ensure_broker(address: str, log_path: Path):
+    """Return a broker process (minimal built-in broker) if nothing listens on ``address`` yet, else None."""
+    import socket
+    host, _, port = address.rpartition(":")
+    with socket.socket() as s:
+        s.settimeout(0.5)
+        if s.connect_ex((host or "127.0.0.1", int(port))) == 0:
+            return None
+    mosq = shutil.which("mosquitto")
+    cmd = [mosq, "-p", port] if mosq else [sys.executable, str(Path(__file__).with_name("mqtt_broker.py")), "--port", port,
+                                         "--host", host or "127.0.0.1"]
+    p = subprocess.Popen(cmd, stdout=open(log_path, "w"), stderr=subprocess.STDOUT)
+    for _ in range(50):
+        time.sleep(0.1)
+        with socket.socket() as s:
+            if s.connect_ex((host or "127.0.0.1", int(port))) == 0:
+                return p
+    raise RuntimeError("MQTT broker did not start")
 
-    States: ``normal`` (cycle), ``clearing`` (current green -> yellow -> all red before the
-    emergency green), ``preempt`` (emergency approach green, all others red) and ``restore``
-    (emergency green -> yellow -> all red, then the cycle continues).
-    """
 
-    GREEN, YELLOW, ALL_RED = 8.0, 2.0, 1.0
+class SignalLink:
+    """Simulator side of MQTT: waits for the controller's per-frame signal messages, publishes 'cleared'."""
 
-    def __init__(self, group, ev_tl, start_tl):
-        self.group = sorted(group, key=lambda t: t.id)
-        self.ev_tl = ev_tl
-        self.phase = [t.id for t in self.group].index(start_tl.id)
-        self.state, self.t_state = "normal", 0.0
-        self.sub, self.t_sub = "green", 0.0   # green / yellow / allred inside a phase
-        for t in self.group:
-            t.freeze(True)
-        self._apply()
+    def __init__(self, address: str):
+        import paho.mqtt.client as mqtt
+        host, _, port = address.rpartition(":")
+        self.q = queue.Queue()
+        self.c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="carla-sim")
+        self.c.on_message = lambda cl, u, msg: self.q.put((time.time(), msg.topic, json.loads(msg.payload)))
+        self.c.connect(host or "127.0.0.1", int(port))
+        self.c.subscribe([("lamki/+/signal", 0), ("lamki/ctl/ready", 1)])
+        self.c.loop_start()
+        self.last = {}
 
-    def current(self):
-        return self.group[self.phase]
+    def wait_ready(self, timeout=60.0):
+        end = time.time() + timeout
+        while time.time() < end:
+            try:
+                _, topic, m = self.q.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if topic == "lamki/ctl/ready":
+                return m
+        raise RuntimeError("signal controller did not come up")
 
-    def _apply(self):
-        for t in self.group:
-            st = TLS.Red
-            if self.state in ("normal", "clearing", "restore") and t.id == self.current().id:
-                st = {"green": TLS.Green, "yellow": TLS.Yellow, "allred": TLS.Red}[self.sub]
-            if self.state == "preempt" and t.id == self.ev_tl.id:
-                st = TLS.Green
-            if t.get_state() != st:
-                t.set_state(st)
+    def wait_frame(self, frame: int, names, timeout=10.0):
+        """Collect the signal messages of ``frame`` for all junctions (lockstep); returns {name: msg}."""
+        got, end = {}, time.time() + timeout
+        while len(got) < len(names) and time.time() < end:
+            try:
+                recv, topic, m = self.q.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            if topic.endswith("/signal") and m.get("frame") == frame:
+                m["sim_received_unix"] = recv
+                got[topic.split("/")[1]] = m
+        self.last.update(got)
+        return got
 
-    def request_preempt(self, t):
-        """Start preemption for the emergency approach (idempotent)."""
-        if self.state in ("normal", "restore"):
-            if self.current().id == self.ev_tl.id and self.sub == "green":
-                self.state = "preempt"  # already green for the emergency vehicle: just hold it
-            elif self.sub == "allred":
-                self.state = "clearing"
-            else:
-                self.state, self.sub, self.t_sub = "clearing", "yellow", t
-            self.t_state = t
+    def publish(self, topic, payload, qos=1):
+        self.c.publish(topic, json.dumps(payload), qos=qos)
 
-    def release(self, t):
-        """Emergency vehicle has cleared the junction: hand back to the cycle."""
-        if self.state == "preempt":
-            self.phase = [x.id for x in self.group].index(self.ev_tl.id)
-            self.state, self.sub, self.t_sub, self.t_state = "restore", "yellow", t, t
+    def close(self):
+        self.publish("lamki/ctl/stop", {})
+        time.sleep(0.2)
+        self.c.loop_stop()
+        self.c.disconnect()
 
-    def step(self, t):
-        dt = t - self.t_sub
-        if self.state == "normal" or self.state == "restore":
-            if self.sub == "green" and dt >= self.GREEN:
-                self.sub, self.t_sub = "yellow", t
-            elif self.sub == "yellow" and dt >= self.YELLOW:
-                self.sub, self.t_sub = "allred", t
-            elif self.sub == "allred" and dt >= self.ALL_RED:
-                self.phase = (self.phase + 1) % len(self.group)
-                self.sub, self.t_sub = "green", t
-                if self.state == "restore":
-                    self.state = "normal"
-        elif self.state == "clearing":
-            if self.sub == "yellow" and dt >= self.YELLOW:
-                self.sub, self.t_sub = "allred", t
-            elif self.sub == "allred" and dt >= self.ALL_RED:
-                self.state, self.t_state = "preempt", t
-        self._apply()
 
-    def ev_green(self):
-        return self.ev_tl.get_state() == TLS.Green
+def downstream_junctions(world, stops, ev_stop, max_m=400.0, max_turn=30.0):
+    """Signalised junctions straight ahead of ``ev_stop``: [(traffic_light, stop_waypoint, path_distance_m)] and the path."""
+    def yawd(a, b):
+        return abs(((a - b) + 180) % 360 - 180)
+    wp, dist, y0, hits, path = ev_stop, 0.0, ev_stop.transform.rotation.yaw, [], []
+    while dist < max_m:
+        nx = wp.next(2.0)
+        if not nx:
+            break
+        wp = min(nx, key=lambda q: yawd(q.transform.rotation.yaw, y0))
+        dist += 2.0
+        if yawd(wp.transform.rotation.yaw, y0) > max_turn:
+            break
+        path.append(wp.transform.location)
+        if dist > 15:
+            for tl, s in stops:
+                if s.transform.location.distance(wp.transform.location) < 2.5 and yawd(s.transform.rotation.yaw, y0) < max_turn \
+                        and all(h[0].id != tl.id for h in hits):
+                    hits.append((tl, s, dist))
+    return hits, path
 
 
 # ----------------------------------------------------------------------------- scene helpers
@@ -179,17 +204,17 @@ def weather(kind):
     return p
 
 
-def find_scene(world, rng, approach_m):
+def find_scene(world, rng, approach_m, accept=None):
     """(ego_tl, ev_tl, cross_tl, approach): ev_tl faces ego_tl across the junction; the longest straight
     approach up to ``approach_m`` (tried in 10 m steps down to 40 m) is used."""
     for d in np.arange(approach_m, 39, -10):
-        r = _find_scene(world, np.random.default_rng(rng.integers(1 << 30)), float(d))
+        r = _find_scene(world, np.random.default_rng(rng.integers(1 << 30)), float(d), accept)
         if r[0] is not None:
             return (*r, float(d))
     return None, None, None, None
 
 
-def _find_scene(world, rng, approach_m):
+def _find_scene(world, rng, approach_m, accept=None):
     tls = [t for t in world.get_actors().filter("traffic.traffic_light") if t.get_stop_waypoints()]
     rng.shuffle(tls)
     for tl in tls:
@@ -208,9 +233,53 @@ def _find_scene(world, rng, approach_m):
             if not prev or abs(((prev[0].transform.rotation.yaw - st.transform.rotation.yaw) + 180) % 360 - 180) > 20:
                 continue  # want a straight approach so the camera sees the vehicle coming
             cross = [g for g in group if g.id not in (tl.id, other.id)]
-            if cross:
+            if cross and (accept is None or accept(other)):
                 return tl, other, cross[0]
     return None, None, None
+
+
+def ev_stop_of(tl):
+    """The stop waypoint used for the emergency vehicle's lane (middle lane of the approach)."""
+    st = tl.get_stop_waypoints()
+    return st[len(st) // 2] if len(st) > 1 else st[0]
+
+
+def pursuit_control(veh, path: np.ndarray, v_target: float, others) -> "carla.VehicleControl":
+    """Pure-pursuit steering along ``path`` (N, 2) at ``v_target`` m/s, braking for vehicles ahead.
+
+    Used for the emergency vehicle: it ignores red lights (as with the Traffic Manager) but keeps a
+    fixed route and speed, which the corridor needs."""
+    tf = veh.get_transform()
+    p = np.array([tf.location.x, tf.location.y])
+    yaw = np.radians(tf.rotation.yaw)
+    hd = np.array([np.cos(yaw), np.sin(yaw)])
+    vel = veh.get_velocity()
+    v = float(np.hypot(vel.x, vel.y))
+    i0 = int(np.argmin(((path - p) ** 2).sum(1)))
+    ld = max(6.0, 0.9 * v)
+    d = np.linalg.norm(path[i0:] - p, axis=1)
+    j = i0 + int(np.argmax(d >= ld)) if (d >= ld).any() else len(path) - 1
+    tgt = path[j] - p
+    alpha = np.arctan2(hd[0] * tgt[1] - hd[1] * tgt[0], hd @ tgt)
+    wb = 2.0 * veh.bounding_box.extent.x * 0.6
+    steer = float(np.clip(np.arctan2(2 * wb * np.sin(alpha), ld) / np.radians(40), -1, 1))
+    # Vehicles in the lane ahead.
+    gap = 1e9
+    for o in others:
+        if o.id == veh.id:
+            continue
+        ol = o.get_location()
+        r = np.array([ol.x - p[0], ol.y - p[1]])
+        fwd_d, lat = r @ hd, abs(hd[0] * r[1] - hd[1] * r[0])
+        if 0 < fwd_d < 40 and lat < 2.0:
+            gap = min(gap, fwd_d - veh.bounding_box.extent.x - o.bounding_box.extent.x)
+    vt = v_target if gap > max(10.0, 1.6 * v) else max(0.0, v_target * (gap - 4.0) / max(10.0, 1.6 * v))
+    err = vt - v
+    if j >= len(path) - 2:
+        err = -v
+    if err >= 0:
+        return carla.VehicleControl(throttle=float(np.clip(0.35 + 0.15 * err, 0, 0.9)), steer=steer)
+    return carla.VehicleControl(throttle=0.0, brake=float(np.clip(-0.25 * err, 0, 1)), steer=steer)
 
 
 def spawn_on_wp(world, bp, wp, tries=10, step=3.0):
@@ -280,6 +349,18 @@ def main() -> int:
     ap.add_argument("--host", default="localhost")
     ap.add_argument("--port", type=int, default=2000)
     ap.add_argument("--tm-port", type=int, default=8900)
+    ap.add_argument("--control", choices=["mqtt", "inproc"], default="mqtt",
+                    help="mqtt: edge detector -> MQTT -> signal_controller.py process (default); inproc: old in-process controller")
+    ap.add_argument("--mqtt", default="127.0.0.1:18830", help="MQTT broker host:port (started if nothing listens there)")
+    ap.add_argument("--camera", choices=["ego", "pole"], default="ego",
+                    help="ego: dashcam of the car waiting across the junction; pole: static camera at the junction facing the EV approach")
+    ap.add_argument("--pole-ahead", type=float, default=6.0, help="pole camera: metres past the EV stop line")
+    ap.add_argument("--pole-height", type=float, default=1.6, help="pole camera: height above the road [m]")
+    ap.add_argument("--ev-driver", choices=["pursuit", "tm"], default="pursuit",
+                    help="pursuit: own path follower on the straight route (TM ignores set_path); tm: Traffic Manager")
+    ap.add_argument("--corridor", type=int, default=1, help="signalised junctions on the EV route; the camera is at the first")
+    ap.add_argument("--require-approach", type=int, default=1, help="priority only when the EV track is approaching")
+    ap.add_argument("--lead-s", type=float, default=8.0, help="downstream junctions pre-empt at this predicted arrival time")
     a = ap.parse_args()
 
     sys.path.insert(0, a.generator_dir)
@@ -308,18 +389,42 @@ def main() -> int:
     world.tick()
 
     actors, sensors, det = [], [], None
+    link = ctl_proc = broker = None
+    for x in world.get_actors().filter("sensor.*"):  # sensors left behind by crashed earlier runs
+        x.destroy()
     try:
-        ego_tl, ev_tl, cross_tl, approach = find_scene(world, rng, a.approach_m)
+        all_stops = [(t_, s_) for t_ in world.get_actors().filter("traffic.traffic_light") for s_ in t_.get_stop_waypoints()]
+
+        def accept(tl):
+            return a.corridor <= 1 or len(downstream_junctions(world, all_stops, ev_stop_of(tl))[0]) >= a.corridor - 1
+        ego_tl, ev_tl, cross_tl, approach = find_scene(world, rng, a.approach_m, accept)
         if ego_tl is None:
-            raise RuntimeError("no junction with a straight opposite approach on this map")
+            raise RuntimeError("no junction with a straight opposite approach (and the requested corridor) on this map")
         group = ego_tl.get_group_traffic_lights()
-        ctrl = SignalController(group, ev_tl, cross_tl)
         ego_stop = ego_tl.get_stop_waypoints()[0]
-        ev_stops = ev_tl.get_stop_waypoints()
-        ev_stop = ev_stops[len(ev_stops) // 2] if len(ev_stops) > 1 else ev_stops[0]
-        stops = [w.transform.location for t in group for w in t.get_stop_waypoints()]
-        center = carla.Location(x=float(np.mean([s.x for s in stops])), y=float(np.mean([s.y for s in stops])),
-                                z=float(np.mean([s.z for s in stops])))
+        ev_stop = ev_stop_of(ev_tl)
+
+        def centre_of(grp):
+            st = [w.transform.location for t_ in grp for w in t_.get_stop_waypoints()]
+            return carla.Location(x=float(np.mean([q.x for q in st])), y=float(np.mean([q.y for q in st])),
+                                  z=float(np.mean([q.z for q in st])))
+        center = centre_of(group)
+        junctions = [dict(name="J1", tl=ev_tl, start=cross_tl, stop=ev_stop, offset=0.0, center=center, group=group)]
+        ev_path = []
+        if a.corridor > 1:
+            down, ev_path = downstream_junctions(world, all_stops, ev_stop)
+            for k, (tl_k, st_k, d_k) in enumerate(down[:a.corridor - 1]):
+                grp = tl_k.get_group_traffic_lights()
+                yk = st_k.transform.rotation.yaw
+                cross_k = [g for g in grp if g.id != tl_k.id and g.get_stop_waypoints()
+                           and 45 < (g.get_stop_waypoints()[0].transform.rotation.yaw - yk) % 360 < 315
+                           and not 135 < (g.get_stop_waypoints()[0].transform.rotation.yaw - yk) % 360 < 225]
+                start_k = (cross_k or [g for g in grp if g.id != tl_k.id])[0]
+                junctions.append(dict(name=f"J{k + 2}", tl=tl_k, start=start_k, stop=st_k, offset=d_k,
+                                      center=centre_of(grp), group=grp))
+        names = [j["name"] for j in junctions]
+        print("junctions:", [(j["name"], j["tl"].id, j["start"].id, round(j["offset"], 1)) for j in junctions], flush=True)
+        ctrl = SignalController(group, ev_tl, cross_tl) if a.control == "inproc" else None
 
         ego = spawn_on_wp(world, lib.filter("vehicle.*mkz*")[0], ego_stop.previous(4.0)[0])
         actors.append(ego)
@@ -353,20 +458,60 @@ def main() -> int:
                 v.set_autopilot(True, a.tm_port)
                 tm.update_vehicle_lights(v, True)
 
-        ev.set_autopilot(True, a.tm_port)
+        drive_path = []
+        if a.ev_driver == "pursuit":
+            # Straight waypoint path from the spawn point through J1 (and the corridor) for the pursuit driver.
+            def yawd(p_, q_):
+                return abs(((p_ - q_) + 180) % 360 - 180)
+            wp = world.get_map().get_waypoint(ev.get_location())
+            y0 = ev_stop.transform.rotation.yaw
+            for _ in range(int((approach + 500) / 2)):
+                drive_path.append(wp.transform.location)
+                nx = wp.next(2.0)
+                if not nx:
+                    break
+                wp = min(nx, key=lambda q: yawd(q.transform.rotation.yaw, y0))
+            drive_path = np.array([[q.x, q.y] for q in drive_path])
+        else:
+            ev.set_autopilot(True, a.tm_port)
         tm.ignore_lights_percentage(ev, 100)
         tm.ignore_signs_percentage(ev, 100)
         tm.auto_lane_change(ev, False)
         tm.set_desired_speed(ev, a.ev_speed)
         tm.distance_to_leading_vehicle(ev, 4)
         try:
-            tm.set_route(ev, ["Straight"] * 3)
-        except Exception:
-            pass
+            if a.ev_driver == "tm":
+                tm.set_route(ev, ["Straight"] * 3)
+        except Exception as exc:
+            print("route not set:", exc, flush=True)
         base_lights = VLS.Position | VLS.LowBeam
 
         # Cameras: dashcam RGB + instance mask (lamp boxes), top view over the junction.
         cam_tf = carla.Transform(carla.Location(x=1.05, z=1.45), carla.Rotation(pitch=-1.5))
+        cam_parent = ego
+        if a.camera == "pole":
+            # Static camera at the junction, in line with the lane opposite to the EV approach and
+            # ``--pole-ahead`` metres past the EV stop line, looking up the approach at dashcam height
+            # (the view of a car that has just crossed the junction, i.e. the training domain).
+            wp, opp = ev_stop, None
+            while True:
+                lw = wp.get_left_lane()
+                if lw is None or lw.lane_type != carla.LaneType.Driving:
+                    break
+                if lw.lane_id * wp.lane_id < 0:
+                    opp = lw
+                    break
+                wp = lw
+            fwd_ = ev_stop.transform.get_forward_vector()
+            if opp is not None:
+                base = opp.transform.location
+            else:
+                rv = wp.transform.get_right_vector()
+                base = wp.transform.location - carla.Location(rv.x * 3.5, rv.y * 3.5, 0)
+            cam_tf = carla.Transform(carla.Location(base.x + fwd_.x * a.pole_ahead, base.y + fwd_.y * a.pole_ahead,
+                                                    ev_stop.transform.location.z + a.pole_height),
+                                     carla.Rotation(pitch=-2.0, yaw=ev_stop.transform.rotation.yaw + 180.0))
+            cam_parent = None
         fov = 100.0
         f_px = W / (2 * np.tan(np.radians(fov) / 2))
 
@@ -381,16 +526,45 @@ def main() -> int:
             sensors.append(s)
             return q
 
-        q_rgb = camera("sensor.camera.rgb", cam_tf, W, H, fov, ego, post_process_profile="Dashcam")
-        q_ins = camera("sensor.camera.instance_segmentation", cam_tf, W, H, fov, ego)
-        top_alt = 62.0
-        top_tf = carla.Transform(carla.Location(center.x, center.y, center.z + top_alt),
+        q_rgb = camera("sensor.camera.rgb", cam_tf, W, H, fov, cam_parent, post_process_profile="Dashcam")
+        q_ins = camera("sensor.camera.instance_segmentation", cam_tf, W, H, fov, cam_parent)
+        last_c = junctions[-1]["center"]
+        view_c = carla.Location((center.x + last_c.x) / 2, (center.y + last_c.y) / 2, center.z)
+        top_alt = max(62.0, center.distance(last_c) / 2 + 30.0)
+        top_tf = carla.Transform(carla.Location(view_c.x, view_c.y, center.z + top_alt),
                                  carla.Rotation(pitch=-90, yaw=ego_stop.transform.rotation.yaw))
         q_top = camera("sensor.camera.rgb", top_tf, TOP, TOP, 90.0)
         f_top = TOP / 2.0
         top_inv = np.array(top_tf.get_inverse_matrix())
 
-        det = DetectorProcess(a.worker_python, a.factory, a.models_dir, out / "detector_worker.log")
+        # One tick to read the dashcam pose: stop-line row, horizon and camera height for the ETA estimator.
+        world.tick()
+        im0 = q_rgb.get(timeout=60)
+        q_ins.get(timeout=60)
+        q_top.get(timeout=60)
+        inv0 = np.array(im0.transform.get_inverse_matrix())
+        sl = ev_stop.transform.location
+        y_sl = float(pinhole(np.array([[sl.x, sl.y, sl.z]]), inv0, f_px, W, H)[0][1]) / H
+        cam_h = im0.transform.location.z - ev_stop.transform.location.z
+        horizon = (H / 2 + f_px * np.tan(np.radians(im0.transform.rotation.pitch))) / H
+        approach_cfg = dict(horizon_y=round(float(horizon), 5), stop_line_y=round(y_sl, 5), focal_px=round(float(f_px), 2),
+                            camera_height_m=round(float(cam_h), 3), image_height_px=H)
+        print("approach config:", approach_cfg, flush=True)
+        broker = link = ctl_proc = None
+        if a.control == "mqtt":
+            broker = ensure_broker(a.mqtt, out / "broker.log")
+            link = SignalLink(a.mqtt)
+            jargs = []
+            for j in junctions:
+                jargs += ["--junction", f"{j['name']}:{j['tl'].id}:{j['start'].id}:{j['offset']:.1f}:"
+                          + ("cam" if j["name"] == "J1" else "") + ":" + ",".join(str(g.id) for g in j["group"])]
+            ctl_proc = subprocess.Popen([sys.executable, "-u", str(Path(__file__).with_name("signal_controller.py")), "--mqtt", a.mqtt,
+                                         "--require-approach", str(a.require_approach), "--lead-s", str(a.lead_s),
+                                         "--host", a.host, "--port", str(a.port), "--log", str(out / "controller_msgs.jsonl"), *jargs],
+                                        stdout=open(out / "controller.log", "w"), stderr=subprocess.STDOUT)
+            print("controller:", link.wait_ready(), flush=True)
+        edge = dict(junction="J1", mqtt=a.mqtt, alarm=a.alarm, debounce=a.debounce, approach=approach_cfg) if link else None
+        det = DetectorProcess(a.worker_python, a.factory, a.models_dir, out / "detector_worker.log", edge)
         print("detector:", det.info, flush=True)
 
         enc = subprocess.Popen([imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error", "-f", "rawvideo",
@@ -407,13 +581,20 @@ def main() -> int:
         ev_events = dict(signal_on=None, ev_visible=None, first_raw_alarm=None, alarm=None, preempt_command=None,
                          ev_green=None, ev_at_stop_line=None, ev_cleared=None, restore=None, ev_min_speed_after_signal=None)
         streak, frames_log = 0, open(out / "frames.jsonl", "w")
+        jev = {j["name"]: dict(request=None, reason=None, ev_green=None, at_stop=None, cleared=None) for j in junctions}
+        light_log = {j["name"]: [] for j in junctions}
+        lat_rows = []
+        half_len = ev.bounding_box.extent.x
+        state_txt = ("normal", "green")
         n_warm, n = 20, int(a.seconds * FPS)
         speeds = []
         for i in range(-n_warm, n):
             t = max(0, i) / FPS
             active = t >= a.signal_on
             ev.set_light_state(VLS((VLS.Special1 if active else VLS.NONE) | base_lights))
-            if i >= 0:
+            if len(drive_path):
+                ev.apply_control(pursuit_control(ev, drive_path, a.ev_speed / 3.6, world.get_actors().filter("vehicle.*")))
+            if i >= 0 and ctrl is not None:
                 ctrl.step(t)
             world.tick()
             im, si, tp = q_rgb.get(timeout=60), q_ins.get(timeout=60), q_top.get(timeout=60)
@@ -464,30 +645,67 @@ def main() -> int:
             # Detector (synchronous: the world does not advance until it answers).
             res = det(rgb)
             raw = {"lights": bool(res.get("lights")), "vehicle": bool(res.get("emergency")) or bool(res["vehicles"])}
-            alarm_raw = raw["lights"] or raw["vehicle"] if a.alarm == "any" else raw[a.alarm]
+            edge_msg = res.get("edge")
+            if edge_msg is not None:
+                alarm_raw, alarm_deb = bool(edge_msg["alarm_raw"]), bool(edge_msg["alarm"])
+            else:
+                alarm_raw = raw["lights"] or raw["vehicle"] if a.alarm == "any" else raw[a.alarm]
+                streak = streak + 1 if alarm_raw else 0
+                alarm_deb = streak >= a.debounce
             if alarm_raw and ev_events["first_raw_alarm"] is None:
                 ev_events["first_raw_alarm"] = t
-            streak = streak + 1 if alarm_raw else 0
-            if streak >= a.debounce and ev_events["alarm"] is None:
-                ev_events["alarm"] = ev_events["preempt_command"] = t
-            if ev_events["alarm"] is not None and ev_events["ev_cleared"] is None:
-                ctrl.request_preempt(t)
-            if ctrl.ev_green() and ev_events["ev_green"] is None and ev_events["alarm"] is not None:
-                ev_events["ev_green"] = t
+            if alarm_deb and ev_events["alarm"] is None:
+                ev_events["alarm"] = t
+            sig = {}
+            if link is not None:
+                sig = link.wait_frame(i, names)
+                if len(sig) < len(names):
+                    print(f"warning: frame {i}: signal messages missing for {set(names) - set(sig)}", flush=True)
+                for nm, m in sig.items():
+                    if m.get("requested") is not None and jev[nm]["request"] is None:
+                        jev[nm]["request"], jev[nm]["reason"] = m["requested"], m.get("reason")
+                m1 = sig.get("J1")
+                if m1:
+                    state_txt = (m1["state"], m1["sub"])
+                    if m1.get("det_published_unix"):
+                        lat_rows.append(dict(t=t, detector_ms=res.get("ms"),
+                                             mqtt_det_ms=1000 * (m1["det_received_unix"] - m1["det_published_unix"]),
+                                             controller_ms=1000 * (m1["applied_unix"] - m1["det_received_unix"]),
+                                             mqtt_signal_ms=1000 * (m1["sim_received_unix"] - m1["applied_unix"])))
+            else:
+                if alarm_deb and jev["J1"]["request"] is None:
+                    jev["J1"]["request"], jev["J1"]["reason"] = t, "alarm (in-process)"
+                if jev["J1"]["request"] is not None and jev["J1"]["cleared"] is None:
+                    ctrl.request_preempt(t)
+                state_txt = (ctrl.state, ctrl.sub)
+            if jev["J1"]["request"] is not None and ev_events["preempt_command"] is None:
+                ev_events["preempt_command"] = jev["J1"]["request"]
 
             loc = ev.get_location()
             v = ev.get_velocity()
             speed = 3.6 * float(np.hypot(v.x, v.y))
             if active:
                 speeds.append(speed)
-            past_stop = (loc - ev_tl_loc).x * ev_fwd0.x + (loc - ev_tl_loc).y * ev_fwd0.y
-            if past_stop > 0 and ev_events["ev_at_stop_line"] is None:
-                ev_events["ev_at_stop_line"] = t
-            past_center = (loc - center).x * ev_fwd0.x + (loc - center).y * ev_fwd0.y
-            if past_center > 18 and ev_events["ev_cleared"] is None:
-                ev_events["ev_cleared"] = t
-                ctrl.release(t)
-                ev_events["restore"] = t
+            for j in junctions:
+                nm, st_ = j["name"], j["tl"].get_state()
+                light_log[nm].append((t, str(st_)))
+                if st_ == TLS.Green and jev[nm]["request"] is not None and jev[nm]["ev_green"] is None:
+                    jev[nm]["ev_green"] = t
+                sl_loc, fwd = j["stop"].transform.location, j["stop"].transform.get_forward_vector()
+                front = (loc - sl_loc).x * fwd.x + (loc - sl_loc).y * fwd.y + half_len
+                if front > 0 and jev[nm]["at_stop"] is None and (nm == "J1" or jev["J1"]["at_stop"] is not None):
+                    jev[nm]["at_stop"] = t
+                pc = (loc - j["center"]).x * fwd.x + (loc - j["center"]).y * fwd.y
+                if pc > 18 and jev[nm]["at_stop"] is not None and jev[nm]["cleared"] is None:
+                    jev[nm]["cleared"] = t
+                    if link is not None:
+                        link.publish(f"lamki/{nm}/cleared", {"t": t})
+                    elif nm == "J1":
+                        ctrl.release(t)
+            ev_events["ev_green"] = jev["J1"]["ev_green"]
+            ev_events["ev_at_stop_line"] = jev["J1"]["at_stop"]
+            if jev["J1"]["cleared"] is not None and ev_events["ev_cleared"] is None:
+                ev_events["ev_cleared"] = ev_events["restore"] = jev["J1"]["cleared"]
             if i % 3 == 0:
                 ev_track.append([loc.x, loc.y])
 
@@ -511,12 +729,21 @@ def main() -> int:
                 if vv.get("lightbar_box_2d"):
                     lb = vv["lightbar_box_2d"]
                     cv2.rectangle(left, tuple(lb[:2]), tuple(lb[2:]), (0, 255, 255), 2)
-            alarm_on = ev_events["alarm"] is not None and ev_events["ev_cleared"] is None
+            alarm_on = jev["J1"]["request"] is not None and ev_events["ev_cleared"] is None
+            ev_est = (edge_msg or {}).get("ev") or {}
             hud = [((14, 12), "KAMERA (detektor)", (255, 255, 255), 22, True),
                    ((14, 46), f"alarm pojazdu: {'TAK' if raw['vehicle'] else 'nie'}   alarm świateł: {'TAK' if raw['lights'] else 'nie'}"
                               f"   {res.get('ms', 0):.0f} ms/klatkę", (255, 255, 255), 18, False)]
+            if ev_est.get("direction"):
+                dir_pl = {"approaching": "zbliża się", "receding": "oddala się", "crossing": "przejeżdża w poprzek",
+                          "stationary": "stoi", "unknown": "?"}.get(ev_est["direction"], ev_est["direction"])
+                eta_s = "—" if ev_est.get("eta_s") is None else f"{ev_est['eta_s']:.1f} s"
+                hud.append(((14, H - 40), f"EV #{ev_est.get('track_id')}: {dir_pl}, ETA do linii stopu {eta_s}"
+                            + ("" if ev_est.get("speed_mps") is None else f", {3.6 * ev_est['speed_mps']:.0f} km/h"),
+                            (255, 230, 120), 18, True))
             if alarm_on:
-                hud.append(((14, 78), "PRIORYTET DLA POJAZDU UPRZYWILEJOWANEGO", (255, 60, 60), 24, True))
+                hud.append(((14, 78), "PRIORYTET DLA POJAZDU UPRZYWILEJOWANEGO (MQTT)" if link else
+                            "PRIORYTET DLA POJAZDU UPRZYWILEJOWANEGO", (255, 60, 60), 24, True))
             left = painter.text(left, labels + hud)
 
             # ---- right panel: top view, signal heads, EV track, timers
@@ -543,11 +770,15 @@ def main() -> int:
             rel = (lambda k: "" if e[k] is None or e["signal_on"] is None else f"  ({e[k] - e['signal_on']:+.1f})")
             lines = [((14, 12), "WIDOK Z GÓRY · sygnalizacja", (255, 255, 255), 22, True),
                      ((14, 50), f"t = {t:5.1f} s", (255, 255, 255), 34, True),
-                     ((14, 100), "sterownik: " + {"normal": "cykl normalny", "clearing": "wygaszanie zielonego",
-                                                  "preempt": "PRIORYTET – zielone dla EV", "restore": "powrót do cyklu"}[ctrl.state]
-                      + ("" if ctrl.state == "preempt" else f" ({ {'green': 'zielone', 'yellow': 'żółte', 'allred': 'wszystkie czerwone'}[ctrl.sub]})"),
+                     ((14, 100), "sterownik J1: " + {"normal": "cykl normalny", "clearing": "wygaszanie zielonego",
+                                                     "preempt": "PRIORYTET – zielone dla EV", "restore": "powrót do cyklu"}[state_txt[0]]
+                      + ("" if state_txt[0] == "preempt" else f" ({ {'green': 'zielone', 'yellow': 'żółte', 'allred': 'wszystkie czerwone'}[state_txt[1]]})"),
                       (230, 230, 230), 18, False),
                      ((14, 128), f"prędkość EV: {speed:4.0f} km/h", (230, 230, 230), 18, False),
+                     *[((14, 156 + 26 * k), f"{j['name']} (+{j['offset']:.0f} m): " + (sig.get(j['name'], {}).get('state', '') or '')
+                        + ("" if sig.get(j['name'], {}).get('eta_s') is None else f", ETA {sig[j['name']]['eta_s']:.1f} s")
+                        + ("" if jev[j['name']]['ev_green'] is None else f", zielone {jev[j['name']]['ev_green']:.1f} s"),
+                        (200, 230, 255), 18, False) for k, j in enumerate(junctions[1:])],
                      ((14, TOP - 186), f"sygnał włączony   {fmt(e['signal_on'])}", (255, 255, 255), 18, False),
                      ((14, TOP - 158), f"EV widoczny       {fmt(e['ev_visible'])}{rel('ev_visible')}", (255, 255, 255), 18, False),
                      ((14, TOP - 130), f"wykrycie (alarm)  {fmt(e['alarm'])}{rel('alarm')}", (255, 210, 90), 18, True),
@@ -557,10 +788,12 @@ def main() -> int:
             top = painter.text(top, lines)
             enc.stdin.write(np.hstack([left, top]).tobytes())
             frames_log.write(json.dumps(dict(t=round(t, 4), beacons=active, gt_box=gt_box, lamps=[[p_, [round(x, 1) for x in b]] for p_, b in lamps],
-                                             detector=res, alarm_raw=alarm_raw, controller=[ctrl.state, ctrl.sub],
-                                             ev_light=str(ev_tl.get_state()), ev_speed_kmh=round(speed, 1))) + "\n")
+                                             detector=res, alarm_raw=alarm_raw, alarm=alarm_deb, controller=list(state_txt),
+                                             signals={nm: m for nm, m in sig.items()}, lights={j["name"]: light_log[j["name"]][-1][1] for j in junctions},
+                                             ev_light=str(ev_tl.get_state()), ev_speed_kmh=round(speed, 1),
+                                             ev_xy=[round(loc.x, 2), round(loc.y, 2)])) + "\n")
             if i % 90 == 0:
-                print(f"t={t:5.1f}s ctrl={ctrl.state}/{ctrl.sub} alarm={alarm_raw} det={res.get('ms')}ms", flush=True)
+                print(f"t={t:5.1f}s ctrl={state_txt} alarm={alarm_raw} det={res.get('ms')}ms ev={ev_est}", flush=True)
         enc.stdin.close()
         enc.wait()
         frames_log.close()
@@ -571,8 +804,12 @@ def main() -> int:
         def lat(k, base="signal_on"):
             return None if e[k] is None or e[base] is None else round(e[k] - e[base], 3)
         summary = dict(
-            scene=dict(map=a.map, ev=a.ev, weather=a.weather, seed=a.seed, approach_m=approach, ev_speed_kmh=a.ev_speed,
-                       detector=det.info, alarm=a.alarm, debounce_frames=a.debounce, beacon_boost=not a.no_boost),
+            scene=dict(map=a.map, camera=a.camera, ev=a.ev, weather=a.weather, seed=a.seed, approach_m=approach, ev_speed_kmh=a.ev_speed,
+                       detector=det.info, alarm=a.alarm, debounce_frames=a.debounce, beacon_boost=not a.no_boost,
+                       control=a.control, mqtt=a.mqtt if link else None, broker=("started: " + " ".join(map(str, broker.args[:2]))) if broker
+                       else ("external" if link else None), require_approach=bool(a.require_approach), lead_s=a.lead_s,
+                       junctions=[dict(name=j["name"], ev_tl=j["tl"].id, start_tl=j["start"].id, offset_m=round(j["offset"], 1))
+                                  for j in junctions], approach_config=approach_cfg),
             events_s=e,
             latency_s=dict(signal_to_visible=lat("ev_visible"), signal_to_detection=lat("alarm"),
                            visible_to_detection=lat("alarm", "ev_visible"), signal_to_green=lat("ev_green"),
@@ -580,12 +817,65 @@ def main() -> int:
                            green_before_stop_line=None if e["ev_green"] is None or e["ev_at_stop_line"] is None
                            else round(e["ev_at_stop_line"] - e["ev_green"], 3)),
         )
+        # Green before arrival per junction: + seconds of green when the EV front reaches the stop line,
+        # - seconds the EV had to wait / ran the red (it ignores lights) until green came.
+        per_j = {}
+        for j in junctions:
+            nm, ta = j["name"], jev[j["name"]]["at_stop"]
+            gb = None
+            if ta is not None:
+                lg = light_log[nm]
+                idx = next((k for k, (tt, _) in enumerate(lg) if tt >= ta), len(lg) - 1)
+                if lg[idx][1] == "Green":
+                    k = idx
+                    while k > 0 and lg[k - 1][1] == "Green":
+                        k -= 1
+                    gb = round(ta - lg[k][0], 3)
+                else:
+                    nxt = next((tt for tt, stt in lg[idx:] if stt == "Green"), None)
+                    gb = None if nxt is None else round(ta - nxt, 3)
+            per_j[nm] = dict(jev[nm], offset_m=round(j["offset"], 1), green_before_arrival_s=gb,
+                             request_before_arrival_s=None if ta is None or jev[nm]["request"] is None
+                             else round(ta - jev[nm]["request"], 3))
+        summary["junctions"] = per_j
+        if lat_rows:
+            def stats(k):
+                v = np.array([r[k] for r in lat_rows if r.get(k) is not None], float)
+                return dict(median=round(float(np.median(v)), 2), p95=round(float(np.percentile(v, 95)), 2),
+                            max=round(float(v.max()), 2)) if len(v) else None
+            at = next((r for r in lat_rows if e["alarm"] is not None and r["t"] >= e["alarm"]), None)
+            summary["wall_latency_ms"] = dict(detector=stats("detector_ms"), mqtt_detection_to_controller=stats("mqtt_det_ms"),
+                                              controller_processing=stats("controller_ms"), mqtt_signal_to_sim=stats("mqtt_signal_ms"),
+                                              at_alarm_frame=at)
+        # ETA estimate vs truth (front of the EV at J1's stop line) for every frame with an estimate.
+        if e["ev_at_stop_line"] is not None:
+            rows = []
+            for line in open(out / "frames.jsonl"):
+                fr = json.loads(line)
+                ev_ = ((fr["detector"].get("edge") or {}).get("ev")) or {}
+                if ev_.get("eta_s") is not None and fr["t"] < e["ev_at_stop_line"]:
+                    rows.append((fr["t"], ev_["eta_s"], e["ev_at_stop_line"] - fr["t"], ev_.get("direction")))
+            if rows:
+                err = np.array([r[1] - r[2] for r in rows])
+                summary["eta_eval"] = dict(n=len(rows), mae_s=round(float(np.abs(err).mean()), 3),
+                                           median_abs_s=round(float(np.median(np.abs(err))), 3), bias_s=round(float(err.mean()), 3),
+                                           at_request=next(([round(r[1], 2), round(r[2], 2)] for r in rows
+                                                            if jev["J1"]["request"] is not None and r[0] >= jev["J1"]["request"]), None))
         json.dump(summary, open(out / "events.json", "w"), indent=1)
-        print(json.dumps(summary["latency_s"], indent=1))
+        print(json.dumps({k: summary.get(k) for k in ("latency_s", "junctions", "wall_latency_ms", "eta_eval")}, indent=1))
         return 0
     finally:
         if det is not None:
             det.close()
+        if link is not None:
+            link.close()
+        if ctl_proc is not None:
+            try:
+                ctl_proc.wait(timeout=10)
+            except Exception:
+                ctl_proc.kill()
+        if broker is not None:
+            broker.terminate()
         for s in sensors:
             try:
                 s.stop()

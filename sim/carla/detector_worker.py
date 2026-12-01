@@ -14,6 +14,18 @@ Any detector can be plugged in with ``--factory module:callable``. The callable 
 the parsed ``--models-dir`` and returns an object with ``detect(frame) -> list[Detection]``
 (see ``ev_pipeline.detection.Detector``), optionally ``start_video(fps)``,
 ``independent_alerts`` and ``track_debug``. The default builds variant A.
+
+Edge mode (optional ``"edge"`` object in the header) turns the worker into the camera node of a
+junction: it debounces the alarm, estimates approach direction and ETA of every track
+(``ev_pipeline.approach``) and publishes one decision per frame over MQTT on
+``lamki/<junction>/detections``::
+
+  {"frame": i, "t": sim_time_s, "alarm_raw": bool, "alarm": bool (debounced), "lights": bool,
+   "emergency": bool, "ev": {"track_id", "direction", "eta_s", "speed_mps", "distance_to_stop_m", ...} | null,
+   "detector_ms": float, "published_unix": wall_clock}
+
+Header keys of ``"edge"``: ``junction``, ``mqtt`` (host:port), ``alarm`` (lights / vehicle / any),
+``debounce`` (frames), ``approach`` (``ApproachConfig`` fields).
 """
 
 from __future__ import annotations
@@ -55,6 +67,47 @@ def _jsonable(v):
     return v
 
 
+class Edge:
+    """Camera node of a junction: debounce, approach/ETA per track and MQTT publishing."""
+
+    def __init__(self, cfg: dict, size: tuple[int, int], fps: float):
+        from ev_pipeline.approach import ApproachConfig, ApproachEstimator
+        from ev_pipeline.mqtt import MqttPublisher
+
+        self.size, self.fps, self.frame = size, fps, -1
+        self.junction = cfg.get("junction", "J1")
+        self.alarm_kind = cfg.get("alarm", "lights")
+        self.debounce = int(cfg.get("debounce", 3))
+        self.streak = 0
+        self.est = ApproachEstimator(ApproachConfig(**cfg.get("approach", {})), size)
+        self.pub = MqttPublisher(cfg["mqtt"], f"lamki/{self.junction}/detections", client_id=f"edge-{self.junction}")
+        self.ev_track = None
+
+    def step(self, res: dict) -> dict:
+        self.frame += 1
+        t = self.frame / self.fps
+        tracks = {str(k): v for k, v in res.get("tracks", {}).items()}
+        approach = self.est.update(t, {tid: tr["box"] for tid, tr in tracks.items() if tr.get("box")})
+        raw = {"lights": bool(res.get("lights")), "vehicle": bool(res.get("emergency")) or bool(res["vehicles"])}
+        alarm_raw = raw["lights"] or raw["vehicle"] if self.alarm_kind == "any" else raw[self.alarm_kind]
+        self.streak = self.streak + 1 if alarm_raw else 0
+        # The emergency track: an alarmed vehicle, else the track with the highest light / type probability.
+        cand = [str(v["track_id"]) for v in res["vehicles"] if v.get("track_id") is not None]
+        if not cand and alarm_raw and tracks:
+            key = "light_prob" if self.alarm_kind != "vehicle" else "emergency_prob"
+            cand = [max(tracks, key=lambda k: tracks[k].get(key) or 0.0)]
+        if cand:
+            self.ev_track = cand[0] if self.ev_track not in cand else self.ev_track
+        ev = None
+        if self.ev_track is not None and self.ev_track in approach:
+            ev = dict(track_id=self.ev_track, **approach[self.ev_track].to_dict())
+        msg = {"frame": self.frame, "t": round(t, 4), "alarm_raw": alarm_raw, "alarm": self.streak >= self.debounce,
+               "lights": raw["lights"], "emergency": raw["vehicle"], "ev": ev, "detector_ms": res.get("ms")}
+        self.pub.publish(self.pub.topic, msg)
+        msg["approach"] = {tid: st.to_dict() for tid, st in approach.items()}
+        return msg
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--factory", default=f"{__name__}:variant_a")
@@ -68,6 +121,7 @@ def main() -> int:
     w, h, fps = int(header["width"]), int(header["height"]), float(header["fps"])
     if hasattr(det, "start_video"):
         det.start_video(fps)
+    edge = Edge(header["edge"], (w, h), fps) if header.get("edge") else None
     out.write(json.dumps({"ready": True, "detector": type(det).__name__}) + "\n")
     out.flush()
     n = w * h * 3
@@ -94,6 +148,8 @@ def main() -> int:
             "tracks": tracks,
             "ms": round(ms, 2),
         }
+        if edge is not None:
+            res["edge"] = edge.step(res)
         out.write(json.dumps(_jsonable(res)) + "\n")
         out.flush()
     return 0
