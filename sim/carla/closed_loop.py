@@ -244,6 +244,37 @@ def ev_stop_of(tl):
     return st[len(st) // 2] if len(st) > 1 else st[0]
 
 
+def yield_route(ev, others, route_xy: np.ndarray, stuck: dict, t: float, ahead_m=60.0, hold_s=1.0) -> list:
+    """Emulate traffic pulling over: a vehicle standing on the EV route ahead of the EV for more than
+    ``hold_s`` is moved out of the scene. Returns the ids removed in this call (logged in events.json)."""
+    el = ev.get_location()
+    ef = ev.get_transform().get_forward_vector()
+    removed = []
+    for o in others:
+        gone = stuck.setdefault("_gone", set())
+        if not o.is_alive or o.id in gone:
+            continue
+        ol = o.get_location()
+        ahead = (ol.x - el.x) * ef.x + (ol.y - el.y) * ef.y
+        if not 0 < ahead < ahead_m:
+            stuck.pop(o.id, None)
+            continue
+        on_route = np.min(np.hypot(route_xy[:, 0] - ol.x, route_xy[:, 1] - ol.y)) < 1.8
+        vel = o.get_velocity()
+        if on_route and np.hypot(vel.x, vel.y) < 1.0:
+            t0 = stuck.setdefault(o.id, t)
+            if t - t0 >= hold_s:
+                o.set_autopilot(False)
+                o.set_simulate_physics(False)
+                o.set_transform(carla.Transform(carla.Location(ol.x, ol.y, ol.z - 500.0)))
+                stuck.pop(o.id, None)
+                gone.add(o.id)
+                removed.append(o.id)
+        else:
+            stuck.pop(o.id, None)
+    return removed
+
+
 def pursuit_control(veh, path: np.ndarray, v_target: float, others) -> "carla.VehicleControl":
     """Pure-pursuit steering along ``path`` (N, 2) at ``v_target`` m/s, braking for vehicles ahead.
 
@@ -436,28 +467,6 @@ def main() -> int:
         actors.append(ev)
         ev_wp0 = ev_stop.previous(approach)[0]  # the actor location is not valid before the first tick
 
-        # Background traffic, kept off the emergency vehicle's approach lane.
-        civ_bps = [b for b in lib.filter("vehicle.*") if not (b.has_attribute("special_type") and
-                   b.get_attribute("special_type").as_str() == "emergency") and int(b.get_attribute("number_of_wheels")) == 4]
-        sps = sorted(world.get_map().get_spawn_points(), key=lambda s: s.location.distance(center))[:a.traffic * 3]
-        rng.shuffle(sps)
-        for sp in sps:
-            if len(actors) - 2 >= a.traffic:
-                break
-            spw = world.get_map().get_waypoint(sp.location)
-            if spw.road_id == ev_wp0.road_id and spw.lane_id == ev_wp0.lane_id:
-                continue
-            if min(sp.location.distance(x.get_location()) for x in (ego, ev)) < 10:
-                continue
-            bp = civ_bps[int(rng.integers(len(civ_bps)))]
-            if bp.has_attribute("color"):
-                bp.set_attribute("color", rng.choice(bp.get_attribute("color").recommended_values))
-            v = world.try_spawn_actor(bp, sp)
-            if v:
-                actors.append(v)
-                v.set_autopilot(True, a.tm_port)
-                tm.update_vehicle_lights(v, True)
-
         drive_path = []
         if a.ev_driver == "pursuit":
             # Straight waypoint path from the spawn point through J1 (and the corridor) for the pursuit driver.
@@ -475,7 +484,35 @@ def main() -> int:
                 if yawd(wp.transform.rotation.yaw, y0) > 40:
                     break  # end of the straight route: the EV stops there
             drive_path = np.array([[q.x, q.y] for q in drive_path])
-        else:
+        # The EV route as a polyline (also used to keep background traffic off it).
+        route_xy = drive_path if len(drive_path) else np.array([[q.transform.location.x, q.transform.location.y]
+                                                                for q in [ev_wp0] + ev_wp0.next_until_lane_end(2.0)])
+
+        # Background traffic, kept off the emergency vehicle's approach lane.
+        civ_bps = [b for b in lib.filter("vehicle.*") if not (b.has_attribute("special_type") and
+                   b.get_attribute("special_type").as_str() == "emergency") and int(b.get_attribute("number_of_wheels")) == 4]
+        sps = sorted(world.get_map().get_spawn_points(), key=lambda s: s.location.distance(center))[:a.traffic * 3]
+        rng.shuffle(sps)
+        for sp in sps:
+            if len(actors) - 2 >= a.traffic:
+                break
+            spw = world.get_map().get_waypoint(sp.location)
+            if spw.road_id == ev_wp0.road_id and spw.lane_id == ev_wp0.lane_id:
+                continue
+            if np.min(np.hypot(route_xy[:, 0] - sp.location.x, route_xy[:, 1] - sp.location.y)) < 4.0:
+                continue  # not on the EV route (queues there would block it; real traffic pulls over)
+            if min(sp.location.distance(w_.transform.location) for w_ in (ego_stop, ev_wp0)) < 10:
+                continue
+            bp = civ_bps[int(rng.integers(len(civ_bps)))]
+            if bp.has_attribute("color"):
+                bp.set_attribute("color", rng.choice(bp.get_attribute("color").recommended_values))
+            v = world.try_spawn_actor(bp, sp)
+            if v:
+                actors.append(v)
+                v.set_autopilot(True, a.tm_port)
+                tm.update_vehicle_lights(v, True)
+
+        if a.ev_driver != "pursuit":
             ev.set_autopilot(True, a.tm_port)
         tm.ignore_lights_percentage(ev, 100)
         tm.ignore_signs_percentage(ev, 100)
@@ -584,6 +621,7 @@ def main() -> int:
         ev_events = dict(signal_on=None, ev_visible=None, first_raw_alarm=None, alarm=None, preempt_command=None,
                          ev_green=None, ev_at_stop_line=None, ev_cleared=None, restore=None, ev_min_speed_after_signal=None)
         streak, frames_log = 0, open(out / "frames.jsonl", "w")
+        stuck, yielded = {}, []
         j1_dist = None
         jev = {j["name"]: dict(request=None, reason=None, ev_green=None, at_stop=None, cleared=None) for j in junctions}
         light_log = {j["name"]: [] for j in junctions}
@@ -596,6 +634,10 @@ def main() -> int:
             t = max(0, i) / FPS
             active = t >= a.signal_on
             ev.set_light_state(VLS((VLS.Special1 if active else VLS.NONE) | base_lights))
+            if len(drive_path) and i >= 0:
+                removed_now = yield_route(ev, actors[2:], route_xy, stuck, t)
+                for rid in removed_now:
+                    yielded.append([round(t, 3), rid])
             if len(drive_path):
                 ctl_ = pursuit_control(ev, drive_path, a.ev_speed / 3.6, world.get_actors().filter("vehicle.*"))
                 ev.apply_control(ctl_)
@@ -849,6 +891,7 @@ def main() -> int:
                              request_before_arrival_s=None if ta is None or jev[nm]["request"] is None
                              else round(ta - jev[nm]["request"], 3))
         summary["junctions"] = per_j
+        summary["route_vehicles_removed"] = yielded  # [t, actor id]: stopped vehicles on the EV route ("pulled over")
         if lat_rows:
             def stats(k):
                 v = np.array([r[k] for r in lat_rows if r.get(k) is not None], float)
