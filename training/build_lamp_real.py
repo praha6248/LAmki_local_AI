@@ -68,6 +68,15 @@ def build_lamp_dataset(data: Path, out: Path, real_repeat: int = 8) -> dict:
             continue
         grouped[(r["clip_id"], r["mp4"], r["podzial"], float(r["timestamp_s"]))].append(r["xyxy_norm"])
 
+    # Load manual/tracked vehicle boxes so we also save runtime-matched upper-70% vehicle ROIs
+    veh_by_clip: dict[str, list[dict]] = defaultdict(list)
+    veh_path = data / "pojazd/wideo/klatki_pojazdow.jsonl"
+    if veh_path.exists():
+        for line in veh_path.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                v = json.loads(line)
+                veh_by_clip[v["id"]].append(v)
+
     by_clip: dict[tuple[str, str, str], list[tuple[float, list[list[float]]]]] = defaultdict(list)
     for (cid, mp4, split, ts), boxes in sorted(grouped.items()):
         by_clip[(cid, mp4, split)].append((ts, boxes))
@@ -83,19 +92,56 @@ def build_lamp_dataset(data: Path, out: Path, real_repeat: int = 8) -> dict:
             ok, frame = cap.read()
             if not ok:
                 continue
+            h, w = frame.shape[:2]
             stem = f"real_{cid}_{idx:05d}"
             img_file = out / split / "images" / f"{stem}.jpg"
             cv2.imwrite(str(img_file), frame, [cv2.IMWRITE_JPEG_QUALITY, 95])
             yolo_lines = [f"0 {cx:.6f} {cy:.6f} {bw:.6f} {bh:.6f}" for cx, cy, bw, bh in map(_xyxy_to_yolo, boxes)]
             lbl_text = "\n".join(yolo_lines) + "\n"
             (out / split / "labels" / f"{stem}.txt").write_text(lbl_text)
+
+            # Save runtime-matched upper-70% vehicle crop when a vehicle box is nearby
+            vlist = veh_by_clip.get(cid, [])
+            crop_saved = False
+            if vlist:
+                va = min(vlist, key=lambda x: abs(float(x["timestamp_s"]) - ts))
+                vb = max(va["objects"], key=lambda o: (o["xyxy_norm"][2] - o["xyxy_norm"][0]) * (o["xyxy_norm"][3] - o["xyxy_norm"][1]))["xyxy_norm"]
+                vx1, vy1, vx2, vy2 = int(vb[0] * w), int(vb[1] * h), int(vb[2] * w), int(vb[3] * h)
+                bh = max(8, vy2 - vy1)
+                bw_px = max(8, vx2 - vx1)
+                px, py = int(0.15 * bw_px), int(0.15 * 0.7 * bh)
+                rx1, ry1 = max(0, vx1 - px), max(0, vy1 - py)
+                rx2, ry2 = min(w, vx2 + px), min(h, int(vy1 + 0.7 * bh) + py)
+                cw_px, ch_px = rx2 - rx1, ry2 - ry1
+                crop_boxes = []
+                for bx0, by0, bx1, by1 in boxes:
+                    gx0, gy0, gx1, gy1 = bx0 * w, by0 * h, bx1 * w, by1 * h
+                    cx0 = (gx0 - rx1) / max(1, cw_px)
+                    cy0 = (gy0 - ry1) / max(1, ch_px)
+                    cx1 = (gx1 - rx1) / max(1, cw_px)
+                    cy1 = (gy1 - ry1) / max(1, ch_px)
+                    if 0.0 <= cx0 < cx1 <= 1.0 and 0.0 <= cy0 < cy1 <= 1.0:
+                        crop_boxes.append([cx0, cy0, cx1, cy1])
+                if crop_boxes and cw_px >= 24 and ch_px >= 24:
+                    cstem = f"crop_{cid}_{idx:05d}"
+                    cfile = out / split / "images" / f"{cstem}.jpg"
+                    cv2.imwrite(str(cfile), frame[ry1:ry2, rx1:rx2], [cv2.IMWRITE_JPEG_QUALITY, 95])
+                    clines = [f"0 {cx:.6f} {cy:.6f} {bw_y:.6f} {bh_y:.6f}" for cx, cy, bw_y, bh_y in map(_xyxy_to_yolo, crop_boxes)]
+                    ctext = "\n".join(clines) + "\n"
+                    (out / split / "labels" / f"{cstem}.txt").write_text(ctext)
+                    crop_saved = True
+                    if split == "train" and real_repeat > 1:
+                        for rep in range(1, real_repeat):
+                            _symlink_or_copy(cfile, out / split / "images" / f"{cstem}_r{rep}.jpg")
+                            (out / split / "labels" / f"{cstem}_r{rep}.txt").write_text(ctext)
+
             if split == "train" and real_repeat > 1:
                 for rep in range(1, real_repeat):
                     rep_stem = f"{stem}_r{rep}"
                     _symlink_or_copy(img_file, out / split / "images" / f"{rep_stem}.jpg")
                     (out / split / "labels" / f"{rep_stem}.txt").write_text(lbl_text)
-            counts[split]["real_frames"] += 1
-            counts[split]["real_boxes"] += len(boxes)
+            counts[split]["real_frames"] += 1 + (1 if crop_saved else 0)
+            counts[split]["real_boxes"] += len(boxes) * (2 if crop_saved else 1)
         cap.release()
 
     yaml_cfg = {
