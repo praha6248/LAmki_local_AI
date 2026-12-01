@@ -1,0 +1,164 @@
+# Raport nocny 2026-12-02: detektor pojazdów uprzywilejowanych
+
+> **Status: WERSJA ROBOCZA (00:50 CET).** Wersja końcowa zostanie wypchnięta przed 07:30, z linkami do raportów sesji równoległych.
+
+Raporty sesji równoległych:
+- [overnight_20261202_analysis.md](overnight_20261202_analysis.md): c1, c2 (klasyfikacja), c3. Sesja night-analysis.
+- `overnight_20261202_closedloop.md`: b1, b2, korytarz c2. Sesja night-closedloop; jeszcze nie ma go na main.
+- `overnight_20261202_render.md`: d2, e1 (Omniverse). Sesja night-render; jeszcze nie ma go na main.
+
+Plan nocy i stan punktów są w [night_plan_20261202.md](night_plan_20261202.md).
+
+## Najważniejsze wnioski
+
+1. **Żaden nowy kandydat nie pokonał `tcn_lab` na real test.** Domyślny model i `EdgeConfig` pozostają bez zmian. Kandydaci leżą w `../cache/night/models/`; ich użycie wymaga zgody.
+2. **Cechy migotania bez progu (siatka 2×8 + energia pasma 1–5 Hz, a1) rozwiązują problem fałszywych alarmów przy wyłączonych światłach.** Na CARLA odsetek FA przy wyłączonych światłach spada z 21,6 % (tcn_lab) do 2,7–8 %. Na real test lights-off spada z 1/2 do 0/2. Kosztem jest recall: 50–57 % zamiast 73 %.
+3. **Duży spadek valid→test dla `tcn2d`:** recall na valid 81–85 %, na test 50 %. Strumień świateł oparty tylko na zmianach w czasie słabo uogólnia się na nowe klipy.
+4. **tcn_lab i modele tcn2d są komplementarne na test** (10 vs 3 unikalne trafienia). Prosta reguła OR jest jednak na valid gorsza od każdego modelu osobno, więc ją odrzucamy.
+5. Wynik negatywny: pretrening samonadzorowany (b5) nie pomaga.
+6. Działa: nakładka heatmapy migotania (b4) w CLI (`--flicker-heatmap`).
+
+## Protokół
+
+- Strojenie decyzji wyłącznie na real valid: `tune_decision record` → `search` (`--min-threshold 0.2` dla tcn2d).
+- Real test uruchamiany raz na kandydata końcowego: `evaluate_e2e --custom`.
+- CARLA test osobno (`evaluate_carla`). Liczby z CARLA nie służą do wyboru.
+- Baseline `tcn_lab`: thr 0.45, attack 1, release 12, min_updates 6.
+- Real test zawiera 30 klipów pozytywnych, 12 skrzyżowań (negatywne) i 2 klipy z wyłączonymi światłami (lights-off). Przy tak małych liczbach różnica 1 klipu to 3,3 pp recall albo 8 pp FA, więc wszystkie różnice należy czytać ostrożnie.
+- **Pominięto:** diagnostyczne nagranie wyników na test (`tune_decision record --split test`) zostało zablokowane przez klasyfikator trybu auto. Nie ponawiałem; analiza per klip opiera się na `evaluate_e2e`.
+
+## Punkt 0: rozszerzone cechy flash 12-D (sesja główna)
+
+| Model | Recall | FA skrzyżowania | FA lights-off |
+|---|---|---|---|
+| tcn | 73 % | 1/12 | 1/2 |
+| tcn2d | 40 % | 1/12 | 0/2 |
+
+## a1: siatka migotania bez progu + energia pasma 1–5 Hz
+
+Kod: `ev_pipeline/flicker.py`, `build_sequences extract --flicker-grid`, `TemporalTwoStreamTCN(grid_dim, band)`. Commity 0f10a8d, 070d298 i 13bfe4b.
+
+- Wejście: górne 60 % boxa podzielone na siatkę 2×8. W każdej komórce średnie V, chroma niebieska i chroma czerwona, liczone na bieżącej i poprzedniej klatce wideo (96 wymiarów).
+- Kanał różnicy wewnątrzklatkowej.
+- Energia pasma 1–5 Hz liczona stałą bazą DFT jako matmul, eksportowalna do OpenVINO.
+
+**Metryki okien:** tcn2d+grid+band osiąga valid AUC 0,924 (ext 12-D: 0,883) i FPR 0 % na zamrożonych oknach. Light recall wynosi 80 % na valid i 50 % na test.
+
+**Real test e2e** (parametry strojone na valid):
+
+| Konfiguracja | Parametry (thr/att/rel/min) | Valid recall | Recall | FA skrzyż. | FA lights-off | TTA | Lokalizacja |
+|---|---|---|---|---|---|---|---|
+| tcn_lab | 0.45/1/12/6 | – | 73,3 % | 0/12 | 1/2 | 1,53 s | 0,385 |
+| gridband | 0.65/1/8/2 | 81,5 % | 56,7 % | 1/12 | 0/2 | 3,07 s | 0,202 |
+| grid | 0.55/1/12/1 | 74,1 % | 53,3 % | 1/12 | 0/2 | 2,33 s | 0,202 |
+| tcngrid | 0.40/1/3/4 | 63,0 % | 73,3 % | 1/12 | 1/2 | 1,90 s | 0,303 |
+
+**CARLA, odsetek FA przy wyłączonych światłach:**
+
+| Konfiguracja | FA lights-off | Uwagi |
+|---|---|---|
+| tcn_lab | 21,6 % | zaparkowane 42 % |
+| grid | 2,7 % | recall przy włączonych światłach 50 % |
+| gridband | 8,1 % | |
+
+## d1 + a4: pary augmentacji (remove/readd/add) + bramka typu
+
+Sesje Codex i Antigravity dokończyły przeniesienie `paired_aug` na main (975ef65) oraz bramkę `min_type_prob`. Zweryfikowałem ich wyniki z plikami `e2e_test.json`.
+
+**v1, real test:**
+
+| Konfiguracja | Thr | Recall | FA skrzyż. | FA lights-off | FA CARLA lights-off |
+|---|---|---|---|---|---|
+| d1band | 0.75 | 40,0 % | – | – | 13,5 % |
+| a4band | 0.80 | 26,7 % | 0/12 | 0/2 | 5,4 % |
+| d1a4band | 0.80 | 36,7 % | 0/12 | 0/2 | 5,4 % |
+| tcnd1a4 | 0.60 | 76,7 % | 1/12 | 2/2 | – |
+
+**v2, real test** (strojenie tylko na valid, test raz):
+
+| Konfiguracja | Thr | Recall | FA skrzyż. | FA lights-off | TTA | Lokalizacja | FPS (mediana) | FA CARLA lights-off |
+|---|---|---|---|---|---|---|---|---|
+| tcn_lab | 0.45 | 73,3 % | 0/12 | 1/2 | 1,53 s | 0,385 | 33 | 21,6 % |
+| v2band | 0.80 | 50 % | 1/12 | 0/2 | 2,17 s | 0,147 | 90 | 5,4 % (zaparkowane 8 %) |
+| v2real | 0.80 | 50 % | 0/12 | 0/2 | 1,20 s | 0,165 | 85 | 8,1 % |
+| tcnv2 (bramka 0,9) | 0.40 | 80 % | 2/12 | 1/2 | 2,24 s | 0,330 | 74 | 13,5 % |
+
+Recall tych modeli na valid wynosił 81–85 %, co potwierdza wniosek 3. tcnv2 ma najwyższy recall, ale dwa razy więcej FA na skrzyżowaniach; z tak małymi liczbami nie jest to wyraźna poprawa nad tcn_lab.
+
+Różnice FPS wynikają częściowo z tego, że runy były w różnym czasie na współdzielonym GPU/CPU. Nie należy ich traktować jako pomiaru wydajności.
+
+## OR tcn_lab + v2real
+
+- **Na test (per klip):**
+  - tcn_lab łapie 10 klipów, których nie łapie v2real: amerykańskie wozy strażackie ev_003, ev_004 i ev_006 oraz ev_022, ev_024, ev_059, ev_072, ev_111, ev_120 i ev_121.
+  - v2real łapie 3 klipy, których nie łapie tcn_lab: ev_066, ev_067 i ev_107.
+  - 5 klipów nie łapie żaden z nich.
+- **Na valid** (`training/ensemble_or.py`, e87d956):
+
+  | Reguła | Recall | FA skrzyż. | FA lights-off | Objective |
+  |---|---|---|---|---|
+  | OR (oba modele) | 89 % | 27 % | 2/3 | 0,25 |
+  | v2real osobno | – | – | – | 0,51 |
+  | tcn_lab osobno | – | – | – | 0,28 |
+
+- Ponowne strojenie v2real wewnątrz OR wybiera próg 0,95, czyli praktycznie wyłącza ten model.
+- **Wniosek:** odrzucone. Reguły OR nie uruchamiałem na test.
+
+## b4: nakładka heatmapy migotania (działa)
+
+- Kod: `FlickerHeatmap`, `draw_flicker_heatmap`, `PipelineConfig.flicker_heatmap` i flaga CLI `--flicker-heatmap`.
+- Dla aktywnego alarmu rysuje energię 1–5 Hz komórek siatki i dominującą częstotliwość.
+- Modele bez siatki (np. tcn_lab) dostają heatmapę zastępczą z masek flash.
+- Przykład: `reports/figures/b4_flicker_heatmap_ev012.jpg`. Na ev_012 gridband alarmuje na odległym radiowozie zamiast na wozie strażackim; heatmapa od razu to pokazuje, co potwierdza jej przydatność do diagnostyki.
+- Testy: `tests/test_flicker.py` (4 testy). Cały zestaw: 42 testy przechodzą.
+
+## b5: pretrening samonadzorowany strumienia świateł (wynik negatywny)
+
+- Kod: `training/pretrain_flicker.py`, uruchamiany z `train_temporal --init`.
+- Zadania pomocnicze:
+  - kolejność okna: zachowana, przetasowana lub odwrócona;
+  - predykcja następnej siatki.
+- Dokładność zadania kolejności: 81 %.
+
+| Wariant (średnia z seedów 0 i 1) | Valid AUC | Test AUC |
+|---|---|---|
+| z pretreningiem | 0,919 | 0,859 |
+| od zera | 0,927 | 0,876 |
+
+Light recall z pretreningiem też był niższy. Nie uruchamiałem e2e.
+
+## a2: filmy z wyłączonymi światłami (pobrane)
+
+- Szczegóły: [candidate_lights_off_videos.md](candidate_lights_off_videos.md).
+- Pobrane klipy: 33 moje, 8 pobranych przez sesję główną i 10 z Wikimedia (z autorem i licencją).
+- Mniej więcej 17 klipów faktycznie pokazuje pojazd z wyłączonymi światłami. Kilka filmów zatytułowanych „zaparkowana karetka” ma włączone koguty.
+- 5 z 7 klipów z Pixabay wygląda na wygenerowane przez AI; nie nadają się do ewaluacji.
+- Ewaluację na tych klipach prowadzi osobna sesja (`../cache/night/lights_off_extra/`); wyniki trafią do wersji końcowej, jeśli zdążą.
+
+## a3: automatyczne etykiety świateł z energii 1–5 Hz (Codex)
+
+- Energia 1–5 Hz trafia w 74 z 96 ręcznie oznaczonych przedziałów pozytywnych na valid.
+- Brak ręcznie oznaczonych przedziałów negatywnych, więc swoistość jest nieznana.
+- **Wniosek:** nie używać do automatycznego etykietowania.
+
+## Co działało, a co nie
+
+**Działało:**
+- siatka migotania (a1) jako sposób na FA przy wyłączonych światłach, zarówno na CARLA, jak i na real lights-off;
+- heatmapa (b4);
+- poprawka `load_light_intervals` (Antigravity, ec72d10): 83 okna z wyłączonymi światłami w train;
+- narzędzie OR do szybkiej oceny zestawów.
+
+**Nie działało:**
+- uogólnienie tcn2d z valid na test;
+- pretrening b5;
+- reguła OR;
+- a3 jako etykiety automatyczne;
+- d1/a4 v1 (bardzo niski recall).
+
+## Rekomendacje (do decyzji użytkownika)
+
+1. Pozostawić `tcn_lab` jako domyślny model.
+2. Jeżeli priorytetem są FA przy zaparkowanych pojazdach z wyłączonymi światłami, kandydatem jest `v2real` (0/12, 0/2, CARLA lights-off 8 %), ale traci on około 23 pp recall. Nie wdrażać bez decyzji.
+3. Następny krok: więcej pozytywnych klipów z rzadkimi typami (amerykańskie wozy strażackie, które tcn2d pomija) w train. Stały podział valid/test jest za mały do wiarygodnego porównania; warto rozważyć walidację krzyżową na klipach.
+4. Kandydaci (IR) leżą w `../cache/night/models/`. Nic nie zostało zmienione w `models/` ani w domyślnych wartościach `EdgeConfig`.
