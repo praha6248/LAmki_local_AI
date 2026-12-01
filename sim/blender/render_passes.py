@@ -117,7 +117,7 @@ def scenario_motion(name: str, rng: random.Random, n: int, fps: int, ev_len: flo
     out = []
     if name == "follow":
         ve = rng.choice([0.0, 0.0, rng.uniform(3, 12)])
-        d0, d1 = rng.uniform(5, 22), rng.uniform(5, 22)
+        d0, d1 = rng.uniform(4, 14), rng.uniform(3.5, 12)
         lat = rng.choice([0.0, 0.0, 2 * LANE]) + rng.uniform(-0.3, 0.3)
         params = dict(ego_speed=ve, d0=d0, d1=d1, ev_lane_offset=lat)
         for i in range(n):
@@ -127,8 +127,8 @@ def scenario_motion(name: str, rng: random.Random, n: int, fps: int, ev_len: flo
             out.append(((cx, -LANE, 1.35), 0.0, (cx + d + ev_len / 2, -LANE + lat, 0), 0.0, ve))
     elif name == "oncoming":
         ve = rng.choice([0.0, rng.uniform(2, 6)])
-        dend = rng.uniform(7, 14)
-        vev = rng.uniform(4, 9)
+        dend = rng.uniform(4, 8)
+        vev = rng.uniform(3, 7)
         x_start = dend + (ve + vev) * T
         params = dict(ego_speed=ve, ev_speed=vev, d_end=dend)
         for i in range(n):
@@ -137,8 +137,8 @@ def scenario_motion(name: str, rng: random.Random, n: int, fps: int, ev_len: flo
             ex = x_start - vev * t
             out.append(((cx, -LANE, 1.35), 0.0, (ex + ev_len / 2, LANE, 0), math.pi, vev))
     elif name == "parked":
-        ve = rng.uniform(2.0, 6.0)
-        dend = rng.uniform(5, 10)
+        ve = rng.uniform(1.0, 4.0)
+        dend = rng.uniform(3, 7)
         facing = rng.choice([0.0, math.pi])
         ey = rng.choice([-3.1, 3.9])
         x_ev = dend + ve * T
@@ -147,8 +147,8 @@ def scenario_motion(name: str, rng: random.Random, n: int, fps: int, ev_len: flo
             t = i / fps
             out.append(((ve * t, -LANE, 1.35), 0.0, (x_ev + ev_len / 2, ey, 0), facing, 0.0))
     elif name == "crossing":
-        dist = rng.uniform(9, 20)
-        vev = rng.uniform(5, 10)
+        dist = rng.uniform(6, 12)
+        vev = rng.uniform(3, 6)
         direction = rng.choice([1, -1])
         params = dict(distance=dist, ev_speed=vev, direction=direction)
         y0 = -direction * vev * T / 2
@@ -241,7 +241,7 @@ def main() -> None:
     motion, sparams = scenario_motion(scenario, rng, args.frames, args.fps, ev_len)
     cam_d = bpy.data.cameras.new("cam")
     cam_d.sensor_fit = "HORIZONTAL"
-    fov = rng.uniform(85, 115)
+    fov = rng.uniform(80, 110)
     cam_d.angle = math.radians(fov)
     cam_d.clip_start = 0.1
     cam = bpy.data.objects.new("cam", cam_d)
