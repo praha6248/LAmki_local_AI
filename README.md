@@ -1,6 +1,6 @@
-# LAmki – RESCUE LENS
+# aLArmki
 
-LAmki analizuje nagrania drogowe i wykrywa **pojazdy uprzywilejowane na
+aLArmki analizuje nagrania drogowe i wykrywa **pojazdy uprzywilejowane na
 sygnale**. Wykrycie jest prawdziwe dopiero wtedy, gdy spełnione są **oba**
 warunki naraz: rozpoznano *pojazd* uprzywilejowany **oraz** wykryto na nim *włączoną belkę świetlną*. Sam pojazd bez
 świateł nie jest zdarzeniem, podobnie jak migające światło bez pojazdu pod nim.
@@ -114,7 +114,7 @@ wykonują pracę: backend `python` trzyma klatki w RAM CPU, a backend
 `dlstreamer` schodzi do elementów C++ i z `--zero-copy` nie wychodzi z pamięci
 iGPU.
 
-## Jak działa wariant A
+## Działanie systemu
 
 1. YOLO11n INT8 wykrywa pojazdy. ByteTrack utrzymuje ich ślady między klatkami.
 2. Dla każdego śladu pipeline pobiera cechy obrazu i migania z docelową
