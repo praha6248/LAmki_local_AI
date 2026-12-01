@@ -3,8 +3,11 @@
 For each variant the full pipeline (decode -> detect -> track -> paths ->
 decision) is run on:
 
-* positive clips: long test clips with ``sygnaly_pojazdu=active``;
+* positive clips: long test clips with ``sygnaly_pojazdu=active`` or a manual
+  ``active`` label (``labels/light_state_long.csv``, ``training/label_lights.py``);
 * negative clips: test intersection videos (ordinary traffic);
+* inactive clips: long clips manually labelled ``inactive`` (emergency vehicle,
+  lights off) - every alarm there is a false alarm;
 * remaining long test clips (light state unknown) - alarm rate only.
 
 Reported: clip-level detection (alarm = at least ``--min-alarm-frames``
@@ -25,6 +28,7 @@ from pathlib import Path
 import numpy as np
 
 from ev_pipeline.variants import EdgeConfig, build_detector
+from training.tune_decision import load_light_labels, long_clip_kind
 from ev_pipeline.video_io import VideoSource
 from training.build_sequences import iou
 
@@ -85,7 +89,8 @@ def main() -> None:
         long_rows = [r for r in csv.DictReader(fh) if r["podzial"] == "test"]
     with open(args.data / "wideo/skrzyzowania/manifest.csv", newline="") as fh:
         int_rows = [r for r in csv.DictReader(fh) if r["podzial"] == "test"]
-    clips = [(r["id"], r["plik"], "positive" if r["sygnaly_pojazdu"] == "active" else "unknown") for r in long_rows]
+    labels = load_light_labels()
+    clips = [(r["id"], r["plik"], long_clip_kind(r, labels)) for r in long_rows]
     clips += [(r["id"], r["plik"], "negative") for r in int_rows]
     boxes = defaultdict(list)
     for line in (args.data / "pojazd/wideo/klatki_pojazdow.jsonl").read_text().splitlines():
@@ -137,6 +142,7 @@ def main() -> None:
         pos = [c for c in per_clip.values() if c["kind"] == "positive"]
         neg = [c for c in per_clip.values() if c["kind"] == "negative"]
         unk = [c for c in per_clip.values() if c["kind"] == "unknown"]
+        inact = [c for c in per_clip.values() if c["kind"] == "inactive"]
         neg_minutes = sum(c["duration_s"] for c in neg) / 60.0
         ttal = [c["first_alarm_s"] for c in pos if c["first_alarm_s"] is not None]
         report[variant] = {
@@ -145,7 +151,9 @@ def main() -> None:
             "clip_false_alarm_rate": float(np.mean([c["alarm"] for c in neg])),
             "false_alarm_events_per_min": sum(c["alarm_events"] for c in neg) / max(neg_minutes, 1e-6),
             "false_alarm_frame_frac": float(np.mean([c["alarm_frame_frac"] for c in neg])),
-            "alarm_rate_unknown_clips": float(np.mean([c["alarm"] for c in unk])),
+            "alarm_rate_unknown_clips": float(np.mean([c["alarm"] for c in unk])) if unk else None,
+            "alarm_rate_inactive_clips": float(np.mean([c["alarm"] for c in inact])) if inact else None,
+            "n_inactive": len(inact),
             "median_time_to_alarm_s": float(np.median(ttal)) if ttal else None,
             "localisation_recall_iou30": hits / max(total, 1),
             "annotated_boxes": total,

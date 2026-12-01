@@ -10,7 +10,8 @@ Stage ``assemble``: tracks are labelled and cut into windows.
   type of the annotation. Track fragments that continue it (ByteTrack id
   switches) inherit the label.
 * The light state comes from the flashing / no-flash intervals and phase
-  sequences, otherwise from the clip-level ``sygnaly_pojazdu=active`` flag;
+  sequences, otherwise from the clip-level ``sygnaly_pojazdu=active`` flag or
+  the manual clip labels (``labels/light_state_long.csv``);
   everything else is ``IGNORE`` for the light head.
 * Other tracks in emergency clips are treated as civilian with lights off,
   with a low sample weight, because the annotation covers selected vehicles
@@ -122,8 +123,14 @@ def iou(a, b) -> float:
     return inter / union if union > 0 else 0.0
 
 
-def load_light_intervals(data: Path) -> tuple[dict, set]:
-    """Return per-clip ``[(start, end, state)]`` intervals and the set of active clips."""
+def load_light_intervals(data: Path, labels: Path = Path("labels/light_state_long.csv")) -> tuple[dict, dict]:
+    """Return per-clip ``[(start, end, state)]`` intervals and the clip-level light state.
+
+    The clip-level state (``{clip: 1 lights on, 0 lights off}``) comes from
+    ``sygnaly_pojazdu=active`` in the manifest and from the manual labels of
+    ``training/label_lights.py`` (``active`` / ``inactive``; ``mixed`` and
+    ``unclear`` stay unknown). It is used only where no interval covers a window.
+    """
     intervals: dict[str, list[tuple[float, float, int]]] = defaultdict(list)
     for line in (data / "lampa/wideo/dlugie/okna_wideo.jsonl").read_text().splitlines():
         e = json.loads(line)
@@ -135,11 +142,16 @@ def load_light_intervals(data: Path) -> tuple[dict, set]:
         e = json.loads(line)
         intervals[e["id"]].append((e["start_s"], e["end_s"], 1 if e["state"] == "flashing" else 0))
     with open(data / "wideo/dlugie/manifest.csv", newline="") as fh:
-        active = {r["id"] for r in csv.DictReader(fh) if r["sygnaly_pojazdu"] == "active"}
+        active = {r["id"]: 1 for r in csv.DictReader(fh) if r["sygnaly_pojazdu"] == "active"}
+    if labels.exists():
+        with open(labels, newline="") as fh:
+            for r in csv.DictReader(fh):
+                if r["label"] in ("active", "inactive"):
+                    active.setdefault(r["id"], 1 if r["label"] == "active" else 0)
     return intervals, active
 
 
-def window_light(clip: str, t0: float, t1: float, intervals: dict, active: set) -> int:
+def window_light(clip: str, t0: float, t1: float, intervals: dict, active: dict) -> int:
     """Light label of a time span of a clip (1 active, 0 inactive, IGNORE unknown)."""
     best, best_overlap = None, 0.0
     for s, e, state in intervals.get(clip, []):
@@ -148,7 +160,7 @@ def window_light(clip: str, t0: float, t1: float, intervals: dict, active: set) 
             best, best_overlap = state, overlap
     if best is not None and best_overlap >= 0.5 * (t1 - t0):
         return best
-    return 1 if clip in active else IGNORE
+    return active.get(clip, IGNORE)
 
 
 def link_fragments(tracks: dict[int, dict], labelled: dict[int, int], max_gap: int) -> dict[int, int]:

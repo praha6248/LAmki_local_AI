@@ -82,6 +82,33 @@ chosen on valid).
 | B-noprior | 7/13 | 7/12 | 6.90 | 1.40 | 0.27 | — |
 | K | 10/13 | 8/12 | 3.60 | 2.05 | 0.24 | 14 |
 
+### Labelling the light state of long clips
+
+Only 13 of the 33 long test clips carry `sygnaly_pojazdu=active`; the rest are `unknown`, and no clip in valid / test
+shows an emergency vehicle with its lights off. `training/label_lights.py` plays these clips in a loop and stores one
+label per clip (`active`, `inactive`, `mixed`, `unclear`) in `labels/light_state_long.csv` (keys 1-4, Space pause,
+S speed, Backspace back, N skip; resumable):
+
+```bash
+python -m training.label_lights --data ../dataset_ujednolicony --splits test valid
+```
+
+The whole retrain / tune / test chain runs unattended as a systemd **user** service (no root):
+
+```bash
+scripts/systemd/install.sh                      # once: installs ~/.config/systemd/user/lamki-quality.service
+systemctl --user start --no-block lamki-quality  # or the button "Uruchom douczanie i testy" in the labelling tool
+journalctl --user -u lamki-quality -f            # progress
+```
+
+`training/quality_run.py` assembles 16-frame windows with the manual labels, trains a TCN (E4 recipe), exports it
+(`models/temporal_tcn_lab.xml`), tunes threshold / hysteresis on valid for the current preset and the new model,
+evaluates both once on test and writes `reports/runs/<timestamp>/summary.md`. It never changes the pipeline
+defaults or commits; switching `TUNED_A` is a manual decision. `--smoke` checks the chain in a few minutes.
+
+`training/evaluate_e2e.py` and `training/tune_decision.py` read this file: `active` clips become positives and
+`inactive` clips a separate group in which every alarm is a false alarm.
+
 ### Quality improvements: before / after on test
 
 Four variant-A configurations were fixed on **valid** (`training/tune_decision.py`) and then evaluated once on
