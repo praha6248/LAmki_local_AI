@@ -12,7 +12,7 @@ Plan nocy i stan punktów są w [night_plan_20261202.md](night_plan_20261202.md)
 ## Najważniejsze wnioski
 
 1. **Żaden nowy kandydat nie pokonał `tcn_lab` na real test.** Domyślny model i `EdgeConfig` pozostają bez zmian. Kandydaci leżą w `../cache/night/models/`; ich użycie wymaga zgody.
-2. **Cechy migotania bez progu (siatka 2×8 + energia pasma 1–5 Hz, a1) rozwiązują problem fałszywych alarmów przy wyłączonych światłach.** Na CARLA odsetek FA przy wyłączonych światłach spada z 21,6 % (tcn_lab) do 2,7–8 %. Na real test lights-off spada z 1/2 do 0/2. Kosztem jest recall: 50–57 % zamiast 73 %.
+2. **Cechy migotania bez progu (siatka 2×8 + energia pasma 1–5 Hz, a1) rozwiązują problem fałszywych alarmów przy wyłączonych światłach.** Na 14 dodatkowych rzeczywistych klipach lights-off tcn_lab daje FA na 12/14 klipach, a v2real na 2/14, grid i d1a4band na 3/14. Na CARLA odsetek FA przy wyłączonych światłach spada z 21,6 % (tcn_lab) do 2,7–8 %. Na real test lights-off spada z 1/2 do 0/2. Kosztem jest recall: 50–57 % zamiast 73 %.
 3. **Duży spadek valid→test dla `tcn2d`:** recall na valid 81–85 %, na test 50 %. Strumień świateł oparty tylko na zmianach w czasie słabo uogólnia się na nowe klipy.
 4. **tcn_lab i modele tcn2d są komplementarne na test** (10 vs 3 unikalne trafienia). Prosta reguła OR jest jednak na valid gorsza od każdego modelu osobno, więc ją odrzucamy.
 5. Wynik negatywny: pretrening samonadzorowany (b5) nie pomaga.
@@ -87,6 +87,30 @@ Recall tych modeli na valid wynosił 81–85 %, co potwierdza wniosek 3. tcnv2 m
 
 Różnice FPS wynikają częściowo z tego, że runy były w różnym czasie na współdzielonym GPU/CPU. Nie należy ich traktować jako pomiaru wydajności.
 
+## Dodatkowy test lights-off: 14 zweryfikowanych klipów rzeczywistych (tylko ewaluacja)
+
+- Skrypt: `training/evaluate_lights_off_extra.py` (sesja główna).
+- Klipy: pobrane filmy z a2, ręcznie zweryfikowane jako „światła wyłączone”. Nie były używane do treningu ani strojenia, więc każdy alarm na nich jest fałszywy.
+- Parametry decyzji są takie same jak na real test.
+- Wyniki: `../cache/night/lights_off_extra/v1.json` (sesja główna) i `v2.json` (moja ewaluacja kandydatów d1a4-v2).
+
+| Konfiguracja | Klipy z FA | Zdarzenia FA/min | Udział klatek z alarmem |
+|---|---|---|---|
+| tcn_lab (current) | 12/14 (86 %) | 18,1 | 58 % |
+| tcngrid | 12/14 | 21,3 | 50 % |
+| tcnd1a4 | 10/14 | 12,0 | 31 % |
+| tcnv2 (bramka 0,9) | 7/14 | 16,1 | 24 % |
+| d1band | 6/14 | 4,7 | 6 % |
+| gridband | 4/14 | 5,2 | 7 % |
+| v2band | 4/14 | 4,1 | 6 % |
+| grid | 3/14 | 1,1 | 1,6 % |
+| d1a4band | 3/14 | 0,8 | 2,7 % |
+| **v2real** | **2/14** | 1,4 | 3,2 % |
+
+**Wniosek:** real test (lights-off 1/2) mocno zaniżał problem. tcn_lab alarmuje na 86 % zaparkowanych lub jadących pojazdów uprzywilejowanych z wyłączonymi światłami, czyli w praktyce rozpoznaje typ pojazdu, a nie stan świateł. Modele tcn2d (strumień świateł tylko ze zmian w czasie) zmniejszają to do 14–29 %.
+
+Zastrzeżenie: w klipie `lo_pexels_6160050` mogą świecić czerwone narożne lampy; trzeba go sprawdzić ponownie. Alarmują na nim tcn_lab, tcngrid, d1band i tcnv2.
+
 ## OR tcn_lab + v2real
 
 - **Na test (per klip):**
@@ -159,6 +183,6 @@ Light recall z pretreningiem też był niższy. Nie uruchamiałem e2e.
 ## Rekomendacje (do decyzji użytkownika)
 
 1. Pozostawić `tcn_lab` jako domyślny model.
-2. Jeżeli priorytetem są FA przy zaparkowanych pojazdach z wyłączonymi światłami, kandydatem jest `v2real` (0/12, 0/2, CARLA lights-off 8 %), ale traci on około 23 pp recall. Nie wdrażać bez decyzji.
+2. Jeżeli priorytetem są FA przy pojazdach z wyłączonymi światłami, kandydatem jest `v2real`: 0/12 na skrzyżowaniach, 0/2 lights-off na real test, 2/14 na dodatkowym zbiorze lights-off (tcn_lab: 12/14) i 8 % lights-off na CARLA. Traci jednak około 23 pp recall. Nie wdrażać bez decyzji. Wyniki sesji composite (typ z tcn_lab, światła z tcn2d) dopiszę, gdy będą gotowe.
 3. Następny krok: więcej pozytywnych klipów z rzadkimi typami (amerykańskie wozy strażackie, które tcn2d pomija) w train. Stały podział valid/test jest za mały do wiarygodnego porównania; warto rozważyć walidację krzyżową na klipach.
 4. Kandydaci (IR) leżą w `../cache/night/models/`. Nic nie zostało zmienione w `models/` ani w domyślnych wartościach `EdgeConfig`.
