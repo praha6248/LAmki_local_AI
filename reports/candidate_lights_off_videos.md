@@ -77,11 +77,28 @@ skala pojazdu jest zwykle większa niż w naszych klipach drogowych.
 | 8 
 Uwaga: 5 z 7 klipów Pixabay wygląda na generowane przez AI (nierealne odbicia, „filmowe” oświetlenie). Do ewaluacji realnego FPR lepiej ich nie mieszać z nagraniami prawdziwymi; Coverr (karetka od tyłu w ruchu, światła wyłączone) jest najbliższy naszym dashcamom.
 
+## Wikimedia Commons, druga próba (generyczny User-Agent, 25 s odstępu), stan świateł sprawdzony
+
+| # | Strona pliku | Autor | Licencja | Czas | Rozmiar (MB) | Rozdzielczość | Stan świateł | Co widać | Plik |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | https://commons.wikimedia.org/wiki/File:Iveco_Feuerwehrfahrzeug,_Füssen.webm | Morn | CC BY-SA 4.0 | 16.5 s | 4.2 | 1280x720 @ 30 fps | **OFF? (verify)** | fire engine (DE, ladder), turning at roundabout, side | lo_wiki_iveco_feuerwehrfahrzeug_f_ssen.webm |
+| 2 | https://commons.wikimedia.org/wiki/File:MAN_Feuerwehrfahrzeug,_Füssen.webm | Morn | CC BY-SA 4.0 | 15.1 s | 3.9 | 1280x720 @ 30 fps | **OFF? (verify)** | fire engine (AT/DE), driving past, front/side | lo_wiki_man_feuerwehrfahrzeug_f_ssen.webm |
+| 3 | https://commons.wikimedia.org/wiki/File:Emergency_service_vehicle_in_Ljubljana_Centre.ogv | MZaplotnik | CC BY-SA 3.0 | 20.2 s | 24.8 | 1280x720 @ 30 fps | **uncertain** | emergency SUV (SI), slowly through pedestrian zone | lo_wiki_emergency_service_vehicle_in_ljubljana_centre.ogv |
+| 4 | https://commons.wikimedia.org/wiki/File:VSAV_et_SMUR_en_intervention,_Poissy_-_Yvelines.ogg | Kevin.B | CC BY-SA 4.0 | 9.9 s | 2.8 | 1920x1080 @ 30 fps | **uncertain** | fire ambulance VSAV + SMUR car (FR), driving past, side | lo_wiki_vsav_et_smur_en_intervention_poissy_yvelines.ogg |
+| 5 | https://commons.wikimedia.org/wiki/File:Testování_automobilového_žebříku.ogv | Lukáš Mižoch | CC BY 3.0 cz | 14.3 s | 7.0 | 480x640 @ 20 fps | **uncertain (far, stationary)** | fire truck with extended ladder, far, portrait 480x640 | lo_wiki_testov_n_automobilov_ho_eb_ku.ogv |
+| 6 | https://commons.wikimedia.org/wiki/File:Tower_Ladder_FDNY_2011.theora.ogv | Kevin.B | CC BY-SA 3.0 | 20.4 s | 10.8 | 640x480 @ 15 fps | **uncertain** | FDNY tower ladder, driving through junction, side | lo_wiki_tower_ladder_fdny_2011_theora.ogv |
+| 7 | https://commons.wikimedia.org/wiki/File:Renault_Master_police_nationale,_Paris_2013.ogv | Kevin.B | CC BY-SA 3.0 | 10.1 s | 9.9 | 1280x720 @ 30 fps | **ON (blue)** | police vans (FR), night/dusk, driving | lo_wiki_renault_master_police_nationale_paris_2013.ogv |
+| 8 | https://commons.wikimedia.org/wiki/File:Mercedes-Benz_Vito_Politi_-_Oslo.ogg | Kevin.B | CC BY-SA 4.0 | 5.3 s | 1.8 | 1920x1080 @ 30 fps | **ON (blue)** | police van (NO), standing, side | lo_wiki_mercedes_benz_vito_politi_oslo.ogg |
+| 9 | https://commons.wikimedia.org/wiki/File:Police_municipale_de_Poissy_en_intervention.ogg | Kevin.B | CC BY-SA 4.0 | 6.8 s | 2.8 | 1920x1080 @ 30 fps | **ON (blue)** | municipal police car (FR), parked, front 3/4 | lo_wiki_police_municipale_de_poissy_en_intervention.ogg |
+| 10 | https://commons.wikimedia.org/wiki/File:Akuttbil,_Ambulance_Volvo_in_Oslo_(2021).ogg | Kevin.B | CC BY-SA 4.0 | 6.8 s | 7.1 | 1920x1080 @ 30 fps | **ON (blue)** | ambulance car (NO), driving past | lo_wiki_akuttbil_ambulance_volvo_in_oslo_2021.ogg |
+
+Atrybucja (autor, licencja, URL) jest w ; CC BY-SA wymaga jej przy każdej redystrybucji.
+
+
 ## Nie pobrane / do decyzji
 
 | Kandydat | Źródło | Powód |
 |---|---|---|
-| Renault_Master_police_nationale,_Paris_2013.ogv, Mercedes-Benz_Vito_Politi_-_Oslo.ogg, Police_municipale_de_Poissy_en_intervention.ogg, Akuttbil,_Ambulance_Volvo_in_Oslo_(2021).ogg, Emergency_service_vehicle_in_Ljubljana_Centre.ogv, VSAV_et_SMUR_en_intervention,_Poissy_-_Yvelines.ogg, Iveco_Feuerwehrfahrzeug,_Füssen.webm, MAN_Feuerwehrfahrzeug,_Füssen.webm, Testování_automobilového_žebříku.ogv, Tower_Ladder_FDNY_2011.theora.ogv | Wikimedia Commons (https://commons.wikimedia.org/wiki/File:...) | HTTP 429 (limit zapytań); ponowiona wolna próba w tle, wynik w `manifest_wiki.json` |
 | https://www.pexels.com/video/19969418/ | Pexels | to zdjęcie, nie wideo (usunięte) |
 | Mixkit: 49157, 49158, 5280 (straż), 4290 (policja) | Mixkit | nie sprawdzone; 720p Restricted |
 
