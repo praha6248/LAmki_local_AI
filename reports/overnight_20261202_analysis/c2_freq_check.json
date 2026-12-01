@@ -1,0 +1,234 @@
+{
+ "summary": {
+  "spectrum_argmax": {
+   "within_0p5_hz": 6,
+   "n": 19,
+   "pearson": -0.161,
+   "median_hz": 2.283
+  },
+  "f_weighted_spectrum": {
+   "within_0p5_hz": 6,
+   "n": 19,
+   "pearson": -0.432,
+   "median_hz": 2.441
+  },
+  "autocorrelation": {
+   "within_0p5_hz": 7,
+   "n": 19,
+   "pearson": -0.182,
+   "median_hz": 2.143
+  }
+ },
+ "gt_median_hz": 2.103,
+ "rows": [
+  {
+   "clip": "ev_005",
+   "color": "red",
+   "gt_hz": 1.429,
+   "duration_s": 0.7,
+   "est_hz": [
+    1.992,
+    7.148,
+    10.0
+   ]
+  },
+  {
+   "clip": "ev_018",
+   "color": "blue",
+   "gt_hz": 2.667,
+   "duration_s": 1.5,
+   "est_hz": [
+    2.051,
+    2.109,
+    2.0
+   ]
+  },
+  {
+   "clip": "ev_023",
+   "color": "blue",
+   "gt_hz": 1.538,
+   "duration_s": 1.3,
+   "est_hz": [
+    2.52,
+    2.578,
+    2.5
+   ]
+  },
+  {
+   "clip": "ev_025",
+   "color": "blue",
+   "gt_hz": 2.103,
+   "duration_s": 1.9,
+   "est_hz": [
+    2.107,
+    2.107,
+    2.141
+   ]
+  },
+  {
+   "clip": "ev_031",
+   "color": "blue",
+   "gt_hz": 1.998,
+   "duration_s": 1.5,
+   "est_hz": [
+    3.512,
+    3.746,
+    3.746
+   ]
+  },
+  {
+   "clip": "ev_035",
+   "color": "blue",
+   "gt_hz": 1.667,
+   "duration_s": 1.2,
+   "est_hz": [
+    2.109,
+    2.109,
+    2.143
+   ]
+  },
+  {
+   "clip": "ev_037",
+   "color": "blue",
+   "gt_hz": 1.429,
+   "duration_s": 1.4,
+   "est_hz": [
+    2.393,
+    2.441,
+    1.136
+   ]
+  },
+  {
+   "clip": "ev_038",
+   "color": "blue",
+   "gt_hz": 2.105,
+   "duration_s": 1.9,
+   "est_hz": [
+    1.992,
+    1.992,
+    2.0
+   ]
+  },
+  {
+   "clip": "ev_040",
+   "color": "blue",
+   "gt_hz": 2.629,
+   "duration_s": 1.9,
+   "est_hz": [
+    2.166,
+    2.224,
+    1.11
+   ]
+  },
+  {
+   "clip": "ev_048",
+   "color": "blue",
+   "gt_hz": 2.103,
+   "duration_s": 1.9,
+   "est_hz": [
+    2.283,
+    2.283,
+    2.141
+   ]
+  },
+  {
+   "clip": "ev_098",
+   "color": "blue",
+   "gt_hz": 2.105,
+   "duration_s": 1.9,
+   "est_hz": [
+    2.285,
+    2.285,
+    2.143
+   ]
+  },
+  {
+   "clip": "ev_101",
+   "color": "blue",
+   "gt_hz": 2.664,
+   "duration_s": 1.13,
+   "est_hz": [
+    7.775,
+    7.775,
+    11.99
+   ]
+  },
+  {
+   "clip": "ev_103",
+   "color": "red",
+   "gt_hz": 2.103,
+   "duration_s": 1.9,
+   "est_hz": [
+    1.288,
+    3.395,
+    2.498
+   ]
+  },
+  {
+   "clip": "ev_108",
+   "color": "blue",
+   "gt_hz": 1.0,
+   "duration_s": 1.0,
+   "est_hz": [
+    2.578,
+    7.969,
+    3.75
+   ]
+  },
+  {
+   "clip": "ev_125",
+   "color": "red",
+   "gt_hz": 4.167,
+   "duration_s": 1.2,
+   "est_hz": [
+    2.051,
+    2.051,
+    2.308
+   ]
+  },
+  {
+   "clip": "ev_129",
+   "color": "blue",
+   "gt_hz": 2.941,
+   "duration_s": 1.7,
+   "est_hz": [
+    1.992,
+    2.051,
+    1.364
+   ]
+  },
+  {
+   "clip": "ev_137",
+   "color": "blue",
+   "gt_hz": 1.066,
+   "duration_s": 1.88,
+   "est_hz": [
+    7.961,
+    7.961,
+    7.992
+   ]
+  },
+  {
+   "clip": "ev_200",
+   "color": "amber",
+   "gt_hz": 1.562,
+   "duration_s": 1.92,
+   "est_hz": [
+    2.539,
+    2.637,
+    2.083
+   ]
+  },
+  {
+   "clip": "ev_213",
+   "color": "blue",
+   "gt_hz": 2.085,
+   "duration_s": 1.92,
+   "est_hz": [
+    3.372,
+    3.746,
+    3.425
+   ]
+  }
+ ]
+}

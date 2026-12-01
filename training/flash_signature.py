@@ -22,7 +22,9 @@ Stage ``mine-turn`` ranks civilian tracks by an amber 1-2.5 Hz one/two-sided
 heuristic and writes image strips for visual verification (there are no
 turn-signal labels in the data set). Stage ``evaluate`` trains small
 classifiers (emergency beacon / amber warning / turn signal or hazards and an
-optional "no flash" class) on train and reports valid / test results.
+optional "no flash" class) on train and reports valid / test results. Stage
+``freq-check`` compares flash-rate estimates with the manual 0.1 s on/off
+phase labels.
 """
 
 from __future__ import annotations
@@ -450,10 +452,72 @@ def evaluate(args: argparse.Namespace) -> None:
     print("->", args.report)
 
 
+def _freq_estimates(grids: np.ndarray, fps: float, channel: int) -> tuple[float, float, float]:
+    """Flash-rate estimates of one colour channel: spectrum argmax, f-weighted spectrum, autocorrelation."""
+    t = len(grids)
+    g = grids.reshape(t, ROWS * COLS, len(CHANNELS)).astype(np.float32).copy()
+    g[..., 1:] = np.maximum(0.0, g[..., 1:])
+    x = g[:, :, channel]
+    k = max(3, int(fps * 0.5) | 1)
+    cs = np.cumsum(np.pad(x, ((k // 2, k // 2), (0, 0)), mode="edge"), 0)
+    hp = x - ((cs[k - 1 :] - np.r_[np.zeros((1, x.shape[1])), cs[:-k]]) / k)[:t]
+    freqs, p_all = _band_spectrum(hp, fps)
+    band = (freqs >= BAND[0]) & (freqs <= BAND[1])
+    cells = np.argsort(p_all[band].sum(0))[-3:]
+    p = p_all[:, cells].sum(1)
+    f_a = float(freqs[np.argmax(np.where(band, p, 0))])
+    f_b = float(freqs[np.argmax(np.where(band, p * freqs, 0))])
+    sig = hp[:, cells].mean(1)
+    sig = sig - sig.mean()
+    ac = np.correlate(sig, sig, "full")[t - 1 :]
+    lo, hi = max(1, int(fps / BAND[1])), min(int(fps / BAND[0]), t - 2)
+    f_c = float(fps / (lo + int(np.argmax(ac[lo : hi + 1])))) if hi > lo else 0.0
+    return f_a, f_b, f_c
+
+
+def freq_check(args: argparse.Namespace) -> None:
+    """Compare flash-rate estimates with the rate of the manual 0.1 s on/off phase labels (sekwencje_migania)."""
+    from training.build_sequences import label_video, load_annotations
+
+    annotations = load_annotations(args.data)
+    rows = []
+    for line in (args.data / "lampa/wideo/dlugie/sekwencje_migania.jsonl").read_text().splitlines():
+        s = json.loads(line)
+        st = np.array([f["state"] == "on" for f in s["frames"]])
+        ts = np.array([f["timestamp_s"] for f in s["frames"]])
+        gp = args.grids / f"{s['id']}.npz"
+        if s["state"] != "flashing" or len(st) < 6 or not gp.exists():
+            continue
+        gt = float(((st[1:]) & (~st[:-1])).sum() / (ts[-1] - ts[0]))
+        meta = json.loads((args.tracks / f"{s['id']}.json").read_text())
+        fps, series = load_track_series(gp)
+        labels = label_video(meta, annotations)
+        best = None
+        for tid, (frames, _, grids) in series.items():
+            if tid not in labels:
+                continue
+            sel = (frames >= (s["start_s"] - 0.5) * fps) & (frames <= (s["end_s"] + 0.5) * fps)
+            if sel.sum() >= 16 and (best is None or sel.sum() > best[0]):
+                best = (int(sel.sum()), grids[sel])
+        if best is not None:
+            rows.append({"clip": s["id"], "color": s["color"], "gt_hz": round(gt, 3), "duration_s": round(float(ts[-1] - ts[0]), 2),
+                         "est_hz": [round(v, 3) for v in _freq_estimates(best[1], fps, COLOR_IDX.get(s["color"], 1))]})
+    gt = np.array([r["gt_hz"] for r in rows])
+    est = np.array([r["est_hz"] for r in rows])
+    summary = {}
+    for i, name in enumerate(("spectrum_argmax", "f_weighted_spectrum", "autocorrelation")):
+        summary[name] = {"within_0p5_hz": int((np.abs(est[:, i] - gt) <= 0.5).sum()), "n": len(rows),
+                         "pearson": round(float(np.corrcoef(gt, est[:, i])[0, 1]), 3), "median_hz": round(float(np.median(est[:, i])), 3)}
+        print(name, summary[name])
+    args.report.parent.mkdir(parents=True, exist_ok=True)
+    args.report.write_text(json.dumps({"summary": summary, "gt_median_hz": float(np.median(gt)), "rows": rows}, indent=1))
+    print("->", args.report)
+
+
 def main() -> None:
     """Command line entry point."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("stage", choices=("extract", "mine-turn", "evaluate"))
+    ap.add_argument("stage", choices=("extract", "mine-turn", "evaluate", "freq-check"))
     ap.add_argument("--data", type=Path, default=Path("../dataset_ujednolicony"))
     ap.add_argument("--tracks", type=Path, default=Path("../cache/tracks"))
     ap.add_argument("--grids", type=Path, default=Path("../cache/c2_grids"))
@@ -467,7 +531,7 @@ def main() -> None:
     ap.add_argument("--classes", default="emergency,warning,turn,none")
     ap.add_argument("--report", type=Path, default=Path("reports/flash_signature.json"))
     args = ap.parse_args()
-    {"extract": extract, "mine-turn": mine_turn, "evaluate": evaluate}[args.stage](args)
+    {"extract": extract, "mine-turn": mine_turn, "evaluate": evaluate, "freq-check": freq_check}[args.stage](args)
 
 
 if __name__ == "__main__":
