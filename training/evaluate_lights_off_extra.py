@@ -10,6 +10,9 @@ be used for training or tuning; every alarm on them is a false alarm.
 Reported per configuration: share of clips with an alarm, alarm events per
 minute, share of alarm frames and the per-clip details.
 
+Any other evaluation-only clip set where every alarm is false can be passed with
+``--list`` (e.g. ``warning_lights/manifest.json`` with ``--states active probable_active``).
+
 Usage::
 
     python -m training.evaluate_lights_off_extra --root ../dataset_pobrane/lights_off \
@@ -42,6 +45,10 @@ def main() -> None:
     """Run the configurations over the verified lights-off clips and write the report."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", type=Path, required=True, help="directory with the clips and verified_real_lights_off.json")
+    parser.add_argument("--list", type=Path, default=None,
+                        help="other clip list: a JSON with 'accepted' entries or a manifest with 'clips' (e.g. warning_lights/manifest.json)")
+    parser.add_argument("--states", nargs="+", default=["active"],
+                        help="light_state values to keep from a manifest with 'clips'")
     parser.add_argument("--models", type=Path, default=Path("models"))
     parser.add_argument("--max-frames", type=int, default=600)
     parser.add_argument("--min-alarm-frames", type=int, default=3)
@@ -49,7 +56,8 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--custom", nargs="+", default=[], help="variant-A configs, as in training.evaluate_e2e")
     args = parser.parse_args()
-    verified = json.loads((args.root / "verified_real_lights_off.json").read_text())["accepted"]
+    listing = json.loads((args.list or args.root / "verified_real_lights_off.json").read_text())
+    verified = listing["accepted"] if "accepted" in listing else [c for c in listing["clips"] if c["light_state"] in args.states]
     configurations = dict(parse_spec(s) for s in args.custom) or {EdgeConfig.temporal: {}}
     report, vehicle_cache = {}, {}
     for name, options in configurations.items():
@@ -60,7 +68,7 @@ def main() -> None:
             res = run_clip(detector, args.root / item["file"], args.max_frames,
                            vehicle_cache if len(configurations) > 1 else None)
             cm = clip_metrics(res, args.min_alarm_frames)
-            cm.update(source=item.get("source"), file=item["file"])
+            cm.update(source=item.get("source"), file=item["file"], cls=item.get("class"), light_state=item.get("light_state"))
             per_clip[Path(item["file"]).stem] = cm
         minutes = sum(c["duration_s"] for c in per_clip.values()) / 60.0
         report[name] = {"options": options, "n_clips": len(per_clip),
