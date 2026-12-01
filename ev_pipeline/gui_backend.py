@@ -60,6 +60,7 @@ class GuiPipeline:
                         if track["emergency_vehicle_detected"] and track["emergency_prob"] >= threshold
                     }
                     boxes = [d for d in vehicles if d.track_id in visible_tracks]
+                    raw = frame.copy() if hook is not None else None  # the app draws its own overlay
                     annotate_frame(frame, result, meter.current, meter.average, boxes=boxes)
                     draw = time.perf_counter() - t_draw
                     if sink is not None:
@@ -68,7 +69,7 @@ class GuiPipeline:
                     meter.update(elapsed)
                     if hook is not None:
                         state = self._state(index, ts, info, result, meter, alerts, draw, elapsed, visible_tracks)
-                        if not hook(frame, state):
+                        if not hook(raw, state):
                             interrupted = True
                             break
                     if realtime and elapsed < 1.0 / info.fps:

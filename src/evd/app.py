@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import pickle
 import sys
 import time
 from datetime import datetime
@@ -18,13 +19,16 @@ from pathlib import Path
 
 # Qt must be imported BEFORE cv2 (opencv-python sets its own Qt plugin path)
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QFont, QFontMetrics, QImage, QKeySequence, QPainter, QPainterPath, QPen
+from PySide6.QtGui import (QAction, QActionGroup, QColor, QFont, QFontDatabase, QFontMetrics, QImage, QKeySequence, QPainter,
+                           QPainterPath, QPen, QResizeEvent)
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
-                               QFormLayout, QFrame, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
-                               QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
+                               QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox,
+                               QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTabWidget,
+                               QVBoxLayout, QWidget)
 
 _qt_plugin_env = os.environ.get("QT_QPA_PLATFORM_PLUGIN_PATH")
 import cv2  # noqa: E402
+import numpy as np  # noqa: E402
 if _qt_plugin_env is None:
     os.environ.pop("QT_QPA_PLATFORM_PLUGIN_PATH", None)
 
@@ -38,14 +42,14 @@ ROOT = Path(__file__).resolve().parents[2]
 MODEL_NAME = "A: tcn_lab"
 VIDEO_EXT = {".mp4", ".avi", ".mov", ".mkv", ".webm", ".m4v"}
 DATASET = Path("/app/dataset") if Path("/app/dataset").exists() else ROOT.parent / "dataset_ujednolicony"
-SAMPLES = [ROOT / "test_videos" / "sample.mp4", DATASET / "wideo/dlugie/test/straz_pozarna/US/ev_003.mp4"]
 APP_VERSION = "v.1.0"
+SPEEDS = (0.25, 0.5, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0)
 
 # ---------------------------------------------------------------- design tokens (Figma: RESCUE LENS)
 THEMES = {
     "dark": dict(
-        bg="#0a0e16", nav="#0e1420", card="#121b29", card_alt="#142035", strip="#101824", line="#263246",
-        text="#f3f6fc", muted="#9caac0", faint="#52617a", accent="#4a7dff", on_accent="#f3f6fc",
+        bg="#0b0f17", nav="#0d121b", card="#121926", card_alt="#172032", strip="#101824", line="rgba(148,163,184,0.14)",
+        text="#e2e8f0", muted="#94a3b8", faint="#52617a", accent="#4a7dff", on_accent="#f3f6fc",
         soft_bg="#1d2e4c", soft_fg="#afc5ff", link="#91aef6", icon_bg="#20365d", icon_fg="#90b1ff",
         ok_bg="#16372f", ok_fg="#65dfbc", neu_bg="#263246", neu_fg="#b8c7de", warn_bg="#3a2d21", warn_fg="#ffbc7c",
         status_bg="#141f2d", info_bg="#151f30", info_fg="#9ebbff", ev_hi_bg="#1a2d3a", ev_hi_border="#3c746d",
@@ -54,8 +58,8 @@ THEMES = {
         drop_bg="#0e1420", fmt="#b5c9ee", ring="#25324a", row_icon="#8cacff",
         t_ambulance="#65dfbc", t_police="#8cacff", t_fire="#ffbc7c", t_other_service="#c7a4ff", t_emergency="#b5c9ee"),
     "light": dict(
-        bg="#f4f6fa", nav="#ffffff", card="#ffffff", card_alt="#edf2fa", strip="#eaf0f7", line="#dce3ed",
-        text="#17263d", muted="#5f6f85", faint="#78879b", accent="#3265e8", on_accent="#f3f6fc",
+        bg="#f5f7fa", nav="#eef2f7", card="#ffffff", card_alt="#f1f5fb", strip="#eaf0f7", line="rgba(15,23,42,0.09)",
+        text="#0f172a", muted="#5b6577", faint="#78879b", accent="#3265e8", on_accent="#f3f6fc",
         soft_bg="#e7eefc", soft_fg="#305bc8", link="#305bc8", icon_bg="#e4ecff", icon_fg="#305bc8",
         ok_bg="#e2f4ed", ok_fg="#127d60", neu_bg="#dce3ed", neu_fg="#53657d", warn_bg="#fff2df", warn_fg="#9a580e",
         status_bg="#f4f7fb", info_bg="#eaf0fa", info_fg="#426dd5", ev_hi_bg="#edf8f5", ev_hi_border="#80b9aa",
@@ -70,7 +74,7 @@ OV_OK, OV_OK_TEXT, OV_BAR, OV_BAR_TEXT, OV_DARK, OV_NEU = "#65dfbc", "#092c25", 
 PLAYER_BAR, PLAYER_TRACK, PLAYER_FILL = "#0e1420", "#344359", "#4a7dff"
 
 TYPOGRAPHY = {  # objectName: (size px, weight, colour token)
-    "brand": (20, 700, "text"), "brandSub": (11, 500, "muted"), "section": (10, 600, "muted"),
+    "brand": (19, 700, "text"), "kvKey": (12, 400, "muted"), "kvVal": (13, 500, "text"), "brandSub": (11, 500, "muted"), "section": (10, 600, "muted"),
     "eyebrow": (11, 600, "accent"), "eyebrowOk": (11, 600, "ok_fg"), "h1": (32, 600, "text"),
     "h1s": (30, 600, "text"), "sub": (14, 400, "muted"), "h2": (18, 600, "text"), "h3": (28, 600, "text"),
     "h4": (21, 600, "text"), "h5": (16, 600, "text"), "h6": (15, 600, "text"), "h7": (17, 600, "text"),
@@ -104,7 +108,26 @@ QLabel#brandMark {{ background:{t['accent']}; color:{t['on_accent']}; border-rad
 QPushButton#navItem {{ background:transparent; border:0; border-radius:8px; color:{t['muted']}; font-size:14px;
                        text-align:left; padding:0 14px; }}
 QPushButton#navItem:hover {{ background:{t['status_bg']}; }}
-QPushButton#navItem[active="true"] {{ background:{t['soft_bg']}; color:{t['soft_fg']}; font-weight:600; }}
+QPushButton#navItem[active="true"] {{ background:{t['status_bg']}; color:{t['text']}; font-weight:600;
+    border-left:3px solid {t['accent']}; border-top-left-radius:0; border-bottom-left-radius:0; padding-left:11px; }}
+QLabel#brand {{ letter-spacing:-0.3px; }}
+QLabel#colHead, QLabel#eyebrow {{ letter-spacing:0.6px; }}
+QPushButton:focus, QComboBox:focus {{ outline:none; border:1px solid {t['accent']}; }}
+QPushButton#secondary {{ background:{t['status_bg']}; color:{t['text']}; border:1px solid {t['line']}; border-radius:8px;
+                         font-size:13px; font-weight:500; padding:0 18px; }}
+QPushButton#secondary:hover {{ background:{t['card_alt']}; }}
+QPushButton#secondary:disabled {{ color:{t['faint']}; }}
+QFrame#listRow {{ background:transparent; border-radius:8px; }}
+QFrame#listRow:hover {{ background:{t['status_bg']}; }}
+QFrame#listRow[sel="true"] {{ background:{t['card_alt']}; border-left:3px solid {t['accent']};
+                              border-top-left-radius:0; border-bottom-left-radius:0; }}
+QTabWidget::pane {{ border:0; }}
+QTabBar::tab {{ background:transparent; color:{t['muted']}; border:0; border-bottom:2px solid transparent;
+                padding:8px 12px; font-size:12px; font-weight:500; }}
+QTabBar::tab:selected {{ color:{t['text']}; border-bottom:2px solid {t['accent']}; }}
+QTabBar::tab:hover {{ color:{t['text']}; }}
+QPlainTextEdit {{ background:{t['bg']}; color:{t['text']}; border:1px solid {t['line']}; border-radius:8px;
+                  padding:8px; font-size:12px; selection-background-color:{t['soft_bg']}; }}
 QPushButton#navSmall {{ background:transparent; border:0; color:{t['muted']}; font-size:13px; text-align:left; padding:0; }}
 QPushButton#navSmall:hover, QPushButton#ghost:hover, QPushButton#link:hover {{ text-decoration:underline; }}
 QFrame#statusCard {{ background:{t['status_bg']}; border-radius:10px; }}
@@ -119,7 +142,7 @@ QFrame#table {{ background:{t['card']}; border-radius:10px; }}
 QFrame#cardAlt {{ background:{t['card_alt']}; border:0; border-top-right-radius:15px; border-bottom-right-radius:15px; }}
 QFrame#strip {{ background:{t['strip']}; border-radius:10px; }}
 QFrame#info {{ background:{t['info_bg']}; border-radius:10px; }}
-QFrame#drop {{ background:{t['drop_bg']}; border:1px solid {t['line']}; border-radius:12px; }}
+QFrame#drop {{ background:{t['card']}; border:1px dashed {t['line']}; border-radius:16px; }}
 QFrame#drop[hover="true"] {{ border:1px dashed {t['accent']}; }}
 QLabel#dropIcon {{ background:{t['icon_bg']}; color:{t['icon_fg']}; border-radius:12px; font-size:29px; font-weight:500; }}
 QFrame#row:hover {{ background:{t['status_bg']}; border-radius:8px; }}
@@ -155,6 +178,13 @@ QFrame#stateWarn {{ background:{t['warn_bg']}; }} QFrame#stateWarn QLabel {{ col
 QFrame#playerBar {{ background:{PLAYER_BAR}; border-bottom-left-radius:12px; border-bottom-right-radius:12px; }}
 QPushButton#playerBtn {{ background:transparent; border:0; color:#f3f6fc; font-size:17px; font-weight:600; padding:0; }}
 QPushButton#playerTxt {{ background:transparent; border:0; color:#f3f6fc; font-size:12px; font-weight:500; padding:0; }}
+QPushButton#playerTxt::menu-indicator {{ image:none; width:0; }}
+QMenu {{ background:{t['card']}; color:{t['text']}; border:1px solid {t['line']}; border-radius:8px; padding:4px; }}
+QMenu::item {{ padding:6px 24px 6px 12px; border-radius:6px; }}
+QMenu::item:selected {{ background:{t['status_bg']}; }}
+QFrame#toast {{ background:{t['card_alt']}; border:1px solid {t['line']}; border-radius:10px; }}
+QPushButton#rowDel {{ background:transparent; border:0; border-radius:6px; color:{t['faint']}; font-size:13px; }}
+QPushButton#rowDel:hover {{ background:{t['warn_bg']}; color:{t['warn_fg']}; }}
 QLabel#playerTime {{ color:#f3f6fc; font-size:12px; font-weight:500; background:transparent; }}
 QLabel#playerDur {{ color:#9caac0; font-size:12px; background:transparent; }}
 QScrollBar:vertical {{ background:transparent; width:8px; margin:2px; }}
@@ -183,9 +213,10 @@ def mmss(seconds: float | None) -> str:
 
 
 def human_size(path: Path) -> str:
-    """File size in MB."""
+    """File size in kB or MB."""
     try:
-        return f"{path.stat().st_size / 1e6:.0f} MB"
+        n = path.stat().st_size
+        return f"{n / 1e3:.0f} kB" if n < 1e6 else f"{n / 1e6:.1f} MB"
     except OSError:
         return "—"
 
@@ -239,69 +270,69 @@ class Worker(QObject):
         self.pipeline = None
         self.key = None
         self.stop_flag = False
+        self.pause_flag = False
+
+    def _load(self, opts: dict) -> None:
+        """Compile the models once per device configuration and warm them up."""
+        key = (opts["det_device"], opts["app_device"], int(opts["detect_every_n"]))
+        if self.pipeline is not None and key == self.key:
+            return
+        self.status.emit("loading", "Ładowanie modeli OpenVINO…")
+        self.pipeline = GuiPipeline(ROOT / "models", key[0], key[1], key[2])
+        self.key = key
+        self._warmup()
+
+    def _warmup(self) -> None:
+        """Run every model a few times on dummy data, so the first video frames are not slow."""
+        det = self.pipeline.detector
+        rng = np.random.default_rng(0)
+        frame = rng.integers(0, 255, (720, 1280, 3), dtype=np.uint8)
+        crop = rng.integers(0, 255, (160, 200, 3), dtype=np.uint8)
+        steps = [
+            lambda: det.start_video(30.0),
+            lambda: [det.detect(frame) for _ in range(3)],
+            lambda: [det._embed([crop] * n) for n in (1, 2, 4, 8)],
+            lambda: det.temporal_req.infer({0: np.zeros((1, det.window, det.feat_dim), np.float32),
+                                            1: np.ones((1, det.window), np.float32)}),
+            lambda: det.lamp(crop) if getattr(det, "lamp", None) is not None else None,
+            lambda: det.start_video(30.0),
+        ]
+        for step in steps:
+            try:
+                step()
+            except Exception:  # noqa: BLE001 - warm-up is best effort only
+                pass
+
+    def preload(self, opts: dict) -> None:
+        """Load and warm up the models when the app starts."""
+        try:
+            self._load(opts)
+            self.status.emit("ready", self.pipeline.info)
+        except Exception as e:  # noqa: BLE001
+            self.status.emit("ready", f"{type(e).__name__}: {e}")  # run() will retry and report the error
 
     def run(self, path: str, opts: dict) -> None:
-        """Load models (once per device configuration) and process ``path``."""
+        """Process ``path`` at the video pace (live view); models are loaded on start-up."""
         try:
-            key = (opts["det_device"], opts["app_device"], int(opts["detect_every_n"]))
-            if self.pipeline is None or key != self.key:
-                self.status.emit("loading", "Ładowanie modeli OpenVINO…")
-                self.pipeline = GuiPipeline(ROOT / "models", key[0], key[1], key[2])
-                self.key = key
+            self._load(opts)
             self.status.emit("running", self.pipeline.info)
             stats = self.pipeline.process(path, ROOT / "output" / "app", write_video=bool(opts["write_video"]),
-                                          realtime=False, hook=self._hook)
+                                          realtime=True, hook=self._hook)
             stats["interrupted"] = self.stop_flag
             self.finished.emit(stats)
         except Exception as e:  # noqa: BLE001
             self.failed.emit(f"{type(e).__name__}: {e}")
 
-    def _hook(self, _frame, state: dict) -> bool:
-        """Forward the state to the GUI thread; returning False stops the pipeline."""
+    def _hook(self, frame, state: dict) -> bool:
+        """Forward the state and the raw frame (live view) to the GUI thread; returning False stops the pipeline."""
+        state["_frame"] = bgr_to_qimage(frame)
         self.state.emit(state)
+        while self.pause_flag and not self.stop_flag:  # paused from the GUI; FPS excludes this wait
+            time.sleep(0.03)
         return not self.stop_flag
 
 
 # ---------------------------------------------------------------- painted widgets
-class ProgressRing(QWidget):
-    """Circular progress (Figma: 180 px ring, 10 px stroke) with the percentage inside."""
-
-    def __init__(self):
-        """Create an empty ring."""
-        super().__init__()
-        self.setFixedSize(180, 180)
-        self.value = 0.0
-
-    def set_value(self, v: float) -> None:
-        """Set progress in ``[0, 1]``."""
-        self.value = max(0.0, min(1.0, v))
-        self.update()
-
-    def paintEvent(self, _):  # noqa: N802
-        """Draw track, arc and labels."""
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(5, 5, 170, 170)
-        p.setPen(QPen(QColor(T["ring"]), 10))
-        p.drawEllipse(r)
-        if self.value > 0:
-            pen = QPen(QColor(T["accent"]), 10)
-            pen.setCapStyle(Qt.FlatCap)
-            p.setPen(pen)
-            p.drawArc(r, 90 * 16, int(-self.value * 360 * 16))
-        p.setPen(QColor(T["text"]))
-        f = QFont(self.font())
-        f.setPixelSize(38)
-        f.setWeight(QFont.DemiBold)
-        p.setFont(f)
-        p.drawText(QRectF(0, 50, 180, 50), Qt.AlignCenter, f"{self.value * 100:.0f}%")
-        f.setPixelSize(12)
-        f.setWeight(QFont.Normal)
-        p.setFont(f)
-        p.setPen(QColor(T["muted"]))
-        p.drawText(QRectF(0, 103, 180, 18), Qt.AlignCenter, "ukończono")
-
-
 class Bar(QWidget):
     """Thin rounded progress / seek bar; emits ``seek`` with a fraction when clicked or dragged."""
 
@@ -328,7 +359,7 @@ class Bar(QWidget):
         y = (self.height() - self.h) / 2
         rad = self.h / 2
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(self.track or T["line"]))
+        p.setBrush(QColor(self.track or T["track_bg"]))
         p.drawRoundedRect(QRectF(0, y, self.width(), self.h), rad, rad)
         if self.value > 0:
             p.setBrush(QColor(self.fill or T["accent"]))
@@ -465,6 +496,13 @@ def _pill(p: QPainter, x: float, y: float, text: str, bg: str, fg: str, size: in
 class VideoCanvas(QWidget):
     """Video frame with the results overlays (vehicle boxes, light-bar boxes and labels)."""
 
+    double_clicked = Signal()
+
+    def mouseDoubleClickEvent(self, e):  # noqa: N802
+        """Double click toggles full screen."""
+        if e.button() == Qt.LeftButton:
+            self.double_clicked.emit()
+
     def __init__(self):
         """Create an empty canvas."""
         super().__init__()
@@ -528,25 +566,19 @@ class VideoCanvas(QWidget):
                     p.drawLine(QPointF(lx - 2, ly2), QPointF(lx + 6, ly2))
                     _pill(p, min(lx + 6, W - 190), ly2 - 14, f"Światła aktywne · {conf * 100:.0f}%", OV_BAR,
                           OV_BAR_TEXT, 11, QFont.DemiBold, pad=12, height=29)
-        _pill(p, 16, 16, self.caption, OV_DARK, "#f3f6fc", 10, QFont.Medium, pad=11, height=27, radius=5)
-        if self.alarms:
-            for i, (key, active) in enumerate(self.alarms.items()):
-                state = "wykryto" if active else "brak alarmu"
-                _pill(p, 16, H - 77 + 32 * i, f"{ALARM_LABELS[key]} · {state}",
-                      "#16372f" if active else "#263246", OV_OK if active else OV_NEU,
-                      11, QFont.Medium, pad=11, height=28, radius=5)
-        elif active_conf is not None:
-            _pill(p, 16, H - 45, f"●  Światła ostrzegawcze: aktywne  ·  {active_conf * 100:.0f}%", "#16372f", OV_OK,
-                  12, QFont.Medium, pad=11, height=29, radius=5)
-        elif self.objs:
-            _pill(p, 16, H - 45, "○  Światła ostrzegawcze: nieaktywne", "#263246", OV_NEU, 12, QFont.Medium,
-                  pad=11, height=29, radius=5)
+        _pill(p, ox + 16, oy + 16, self.caption, OV_DARK, "#f3f6fc", 10, QFont.Medium, pad=11, height=27, radius=5)
+        # alarm states are shown next to the video (results) or not at all; the picture stays clean
 
 
 class Player(QWidget):
-    """Plays the analysed video with overlays; play/pause, seek bar, speed and full screen."""
+    """Plays the analysed video with overlays; play/pause, seek bar, speed and full screen.
+
+    In live mode frames come from the running analysis. Play/pause then pauses the analysis, and the
+    seek bar rewinds through the part that is already analysed; play returns to the live picture.
+    """
 
     position = Signal(float)
+    live_paused = Signal(bool)   # live mode: the user paused (True) or resumed (False) the analysis
 
     def __init__(self):
         """Create the player and its control bar."""
@@ -555,12 +587,19 @@ class Player(QWidget):
         self.log: AnalysisLog | None = None
         self.index = 0
         self.speed = 1.0
+        self.live = False
+        self.live_index = -1
+        self.reviewing = False
+        self.aspect_fit = False   # True: video height follows the width (no bars), capped by ``max_video_h``
+        self.max_video_h = 10_000
+        self._home = None         # (layout, index, stretch) while the player is full screen
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         self.canvas = VideoCanvas()
+        self.canvas.double_clicked.connect(self._fullscreen)
         lay.addWidget(self.canvas, 1)
         bar = frame("playerBar")
         bar.setFixedHeight(48)
@@ -569,23 +608,35 @@ class Player(QWidget):
         bl.setSpacing(14)
         self.btn_play = QPushButton("▶")
         self.btn_play.setObjectName("playerBtn")
-        self.btn_play.setFixedWidth(22)
+        self.btn_play.setFixedSize(36, 36)
+        self.btn_play.setToolTip("Odtwórz / wstrzymaj (Spacja)")
         self.btn_play.setCursor(Qt.PointingHandCursor)
         self.btn_play.clicked.connect(self.toggle)
         self.lbl_t = label("00:00", "playerTime")
         self.seekbar = Bar(3, PLAYER_TRACK, PLAYER_FILL, clickable=True)
         self.seekbar.seek.connect(lambda f: self.seek_frame(int(f * max(1, self._count() - 1))))
+        self.seekbar.setToolTip("Przewiń (← / → o 5 s)")
         self.lbl_d = label("00:00", "playerDur")
         self.btn_speed = QPushButton("1×")
         self.btn_speed.setObjectName("playerTxt")
+        self.btn_speed.setFixedSize(52, 36)
         self.btn_speed.setCursor(Qt.PointingHandCursor)
         self.btn_speed.setToolTip("Prędkość odtwarzania")
-        self.btn_speed.clicked.connect(self._cycle_speed)
+        menu = QMenu(self.btn_speed)
+        group = QActionGroup(menu)
+        for sp in SPEEDS:
+            act = menu.addAction(f"{sp:g}×".replace(".", ","))
+            act.setCheckable(True)
+            act.setChecked(sp == 1.0)
+            group.addAction(act)
+            act.triggered.connect(lambda _=False, v=sp: self.set_speed(v))
+        self.btn_speed.setMenu(menu)
         self.btn_full = QPushButton("⛶")
         self.btn_full.setObjectName("playerBtn")
         self.btn_full.setStyleSheet("font-size:22px; font-weight:400;")
         self.btn_full.setCursor(Qt.PointingHandCursor)
-        self.btn_full.setToolTip("Pełny ekran")
+        self.btn_full.setFixedSize(36, 36)
+        self.btn_full.setToolTip("Pełny ekran (F)")
         self.btn_full.clicked.connect(self._fullscreen)
         bl.addWidget(self.btn_play)
         bl.addWidget(self.lbl_t)
@@ -597,30 +648,70 @@ class Player(QWidget):
         bl.addWidget(self.btn_full)
         lay.addWidget(bar)
 
-    def resizeEvent(self, e):  # noqa: N802
-        """Keep the video area at the aspect ratio of the video (no letterbox bars)."""
-        w, h = self.log.size if self.log and all(self.log.size) else (16, 9)
-        self.canvas.setFixedHeight(max(270, int(self.width() * h / w)))
-        super().resizeEvent(e)
-
     def _count(self) -> int:
         return max(self.log.total_frames, len(self.log.frames)) if self.log else 1
 
-    def load(self, log: AnalysisLog) -> None:
+    def resizeEvent(self, e):  # noqa: N802
+        """In aspect-fit mode keep the video area at the aspect ratio of the video."""
+        if self.aspect_fit and self._home is None:
+            w, h = self.log.size if self.log and all(self.log.size) else (16, 9)
+            self.canvas.setFixedHeight(max(240, min(int(self.width() * h / w), self.max_video_h)))
+        super().resizeEvent(e)
+
+    def start_live(self, log: AnalysisLog) -> None:
+        """Show the frames of a running analysis as they arrive."""
+        self.load(log, first_frame=False)
+        self.live, self.live_index, self.reviewing = True, -1, False
+        self.btn_play.setText("Ⅱ")
+
+    def push_live(self, img: QImage, idx: int) -> None:
+        """Show the newest analysed frame (unless the user is looking at an earlier one)."""
+        self.live_index = idx
+        if self.reviewing:
+            return
+        self.index = idx
+        t = idx / self.log.fps
+        objs = self.log.frames[idx] if idx < len(self.log.frames) else []
+        self.canvas.set_frame(img, objs, f"●  {self.log.path.stem.upper()}   /   {mmss(t)}", {})
+        self.lbl_t.setText(mmss(t))
+        self.seekbar.set_value(idx / max(1, self._count() - 1))
+
+    def end_live(self) -> None:
+        """The analysis has finished: switch to normal playback."""
+        self.live, self.reviewing = False, False
+        self.btn_play.setText("▶")
+        if self.cap is not None:
+            self.cap.set(cv2.CAP_PROP_POS_FRAMES, self.index + 1)
+
+    def load(self, log: AnalysisLog, first_frame: bool = True) -> None:
         """Open the video of an analysis and show its first frame."""
+        self.live = False
         self.pause()
         if self.cap is not None:
             self.cap.release()
         self.log = log
         self.cap = cv2.VideoCapture(str(log.path))
         self.lbl_d.setText(mmss(log.duration_s))
-        self.canvas.setFixedHeight(max(270, int(self.width() * (log.size[1] or 9) / (log.size[0] or 16))))
-        self.seek_frame(0)
+        if first_frame:
+            self.seek_frame(0)
+        else:
+            self.index = 0
+            self.lbl_t.setText("00:00")
+            self.seekbar.set_value(0)
+            self.canvas.set_frame(None, [], "", {})
 
     def seek_frame(self, idx: int) -> None:
         """Jump to a frame index."""
         if self.cap is None:
             return
+        if self.live:  # rewind inside the analysed part; this pauses the analysis
+            if self.live_index < 0:
+                return
+            idx = min(idx, self.live_index)
+            if not self.reviewing:
+                self.reviewing = True
+                self.btn_play.setText("▶")
+                self.live_paused.emit(True)
         self.cap.set(cv2.CAP_PROP_POS_FRAMES, max(0, idx))
         self.index = max(0, idx) - 1
         self._tick(advance_only=True)
@@ -631,7 +722,13 @@ class Player(QWidget):
             self.seek_frame(int(t * self.log.fps))
 
     def toggle(self) -> None:
-        """Play or pause."""
+        """Play or pause (in live mode: pause or resume the analysis)."""
+        if self.live:
+            paused = self.btn_play.text() == "Ⅱ"
+            self.reviewing = paused
+            self.btn_play.setText("▶" if paused else "Ⅱ")
+            self.live_paused.emit(paused)
+            return
         if self.timer.isActive():
             self.pause()
         elif self.cap is not None:
@@ -643,18 +740,56 @@ class Player(QWidget):
     def pause(self) -> None:
         """Stop playback."""
         self.timer.stop()
-        self.btn_play.setText("▶")
+        if not self.live:
+            self.btn_play.setText("▶")
 
-    def _cycle_speed(self) -> None:
-        speeds = [1.0, 2.0, 0.5]
-        self.speed = speeds[(speeds.index(self.speed) + 1) % len(speeds)]
+    def set_speed(self, speed: float) -> None:
+        """Playback speed of the analysed video (the live analysis always runs at the video pace)."""
+        self.speed = speed
+        for act in self.btn_speed.menu().actions():
+            act.setChecked(act.text() == f"{speed:g}×".replace(".", ","))
         self.btn_speed.setText(f"{self.speed:g}×".replace(".", ","))
         if self.timer.isActive():
             self.timer.start(int(1000 / (self.log.fps * self.speed)))
 
     def _fullscreen(self) -> None:
-        win = self.window()
-        win.showNormal() if win.isFullScreen() else win.showFullScreen()
+        """Show only the video (with its control bar) full screen; Esc, F or a double click returns."""
+        if self._home is None:
+            lay = self.parentWidget().layout()
+            idx = lay.indexOf(self)
+            self._home = (lay, idx, lay.stretch(idx))
+            self.setParent(None)
+            self.setObjectName("fullPlayer")
+            self.setAttribute(Qt.WA_StyledBackground, True)
+            self.setStyleSheet("QWidget#fullPlayer { background:#000; }")
+            self.canvas.setMinimumHeight(240)
+            self.canvas.setMaximumHeight(16777215)
+            self.showFullScreen()
+            self.btn_full.setToolTip("Zamknij pełny ekran (Esc)")
+        else:
+            lay, idx, stretch = self._home
+            self._home = None
+            self.showNormal()
+            self.setStyleSheet("")
+            lay.insertWidget(idx, self, stretch)
+            self.show()
+            self.btn_full.setToolTip("Pełny ekran (F)")
+            self.resizeEvent(QResizeEvent(self.size(), self.size()))
+            self.window().activateWindow()
+
+    def keyPressEvent(self, e):  # noqa: N802
+        """Keys while the player is full screen (the main window shortcuts do not reach it)."""
+        if self._home is None:
+            return super().keyPressEvent(e)
+        k = e.key()
+        if k in (Qt.Key_Escape, Qt.Key_F):
+            self._fullscreen()
+        elif k == Qt.Key_Space:
+            self.toggle()
+        elif k in (Qt.Key_Left, Qt.Key_Right) and self.log is not None:
+            self.seek_frame(int(self.index + (5 if k == Qt.Key_Right else -5) * self.log.fps))
+        else:
+            super().keyPressEvent(e)
 
     def _tick(self, advance_only: bool = False) -> None:
         ok, img = self.cap.read() if self.cap is not None else (False, None)
@@ -664,8 +799,7 @@ class Player(QWidget):
         self.index += 1
         objs = self.log.frames[self.index] if self.index < len(self.log.frames) else []
         t = self.index / self.log.fps
-        self.canvas.set_frame(bgr_to_qimage(img), objs, f"●  {self.log.path.stem.upper()}   /   {mmss(t)}",
-                              self.log.alarms_at(self.index))
+        self.canvas.set_frame(bgr_to_qimage(img), objs, f"●  {self.log.path.stem.upper()}   /   {mmss(t)}", {})
         self.lbl_t.setText(mmss(t))
         self.seekbar.set_value(self.index / max(1, self._count() - 1))
         self.position.emit(t)
@@ -752,37 +886,113 @@ class SettingsDialog(QDialog):
 
 
 # ---------------------------------------------------------------- main window
+# ---------------------------------------------------------------- saved analyses ("Moje nagrania")
+HISTORY_DIR = ROOT / "output" / "app" / "history"
+
+
+def save_history(log: AnalysisLog) -> None:
+    """Keep a finished analysis so it is listed in "Moje nagrania" after a restart."""
+    try:
+        HISTORY_DIR.mkdir(parents=True, exist_ok=True)
+        path = HISTORY_DIR / f"{log.added:%Y%m%d_%H%M%S}_{log.path.stem}.pkl"
+        log.outputs["history_file"] = str(path)
+        with open(path, "wb") as f:
+            pickle.dump(log, f)
+    except (OSError, pickle.PicklingError):
+        pass
+
+
+def delete_outputs(log: AnalysisLog, keep: list[AnalysisLog]) -> None:
+    """Delete the files an analysis wrote (never the source video).
+
+    Outputs are named after the video, so files still used by another listed analysis are kept.
+    """
+    shared = {str(v) for lg in keep for v in lg.outputs.values() if isinstance(v, str)}
+    for key in ("history_file", "annotated_video", "frames_jsonl", "report"):
+        f = log.outputs.get(key)
+        if f and (key == "history_file" or f not in shared):
+            try:
+                Path(f).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def load_history() -> list[AnalysisLog]:
+    """Finished analyses saved by this app (oldest first); recordings that no longer exist are skipped."""
+    logs = []
+    for p in sorted(HISTORY_DIR.glob("*.pkl")) if HISTORY_DIR.exists() else []:
+        try:
+            with open(p, "rb") as f:
+                log = pickle.load(f)  # noqa: S301 - files written by this app only
+        except Exception:  # noqa: BLE001 - an old or broken file is skipped
+            continue
+        if isinstance(log, AnalysisLog) and log.path.exists():
+            log.outputs["history_file"] = str(p)
+            logs.append(log)
+    return logs
+
+
+def elide_middle(text: str, w: QLabel, width: int) -> None:
+    """Shorten a file name in the middle (keeps the extension) and show the full name as a tooltip."""
+    w.setText(QFontMetrics(w.font()).elidedText(text, Qt.ElideMiddle, width))
+    w.setToolTip(text)
+
+
+def tabular(w: QWidget) -> QWidget:
+    """Fixed-width digits for counters, clocks and FPS, so the text does not jitter while it changes."""
+    f = w.font()
+    try:
+        f.setFeature(QFont.Tag("tnum"), 1)
+        w.setFont(f)
+    except (AttributeError, TypeError):  # Qt < 6.7
+        pass
+    return w
+
+
+def system_theme() -> str:
+    """``dark`` or ``light`` as set in the operating system (dark when unknown)."""
+    try:
+        return "light" if QApplication.styleHints().colorScheme() == Qt.ColorScheme.Light else "dark"
+    except AttributeError:
+        return "dark"
+
+
 class MainWindow(QMainWindow):
-    """Three screens from the Figma design: new analysis, analysis in progress, results."""
+    """Two screens: live analysis of a recording and reports of the analysed recordings."""
 
     start_job = Signal(str, dict)
+    preload_job = Signal(dict)
 
     def __init__(self):
         """Build the window and start the worker thread."""
         super().__init__()
-        self.setWindowTitle("RESCUE LENS — detekcja pojazdów uprzywilejowanych")
+        self.setWindowTitle("LAmpki — detekcja pojazdów uprzywilejowanych")
         self.setAcceptDrops(True)
-        self.resize(1440, 1000)
+        self.resize(1440, 900)
         self.devs = list(core().available_devices)
         default_dev = "GPU" if any(d.startswith("GPU") for d in self.devs) else "CPU"
         self.opts = {"det_device": default_dev, "app_device": default_dev, "detect_every_n": 1, "write_video": True}
-        self.history: list[AnalysisLog] = []
-        self.show_all = False
+        self.history: list[AnalysisLog] = load_history()
         self.log: AnalysisLog | None = None
         self.result_log: AnalysisLog | None = None
         self.busy = False
+        self.models_ready = False
         self._pending: str | None = None
-        self.theme = "dark"
+        self.theme_mode = "auto"
+        self.panels = {"left": True, "right": True}   # side panels of the results screen
+        self.frame_json: list[str] = []
 
         self.thread = QThread(self)
         self.worker = Worker()
         self.worker.moveToThread(self.thread)
         self.start_job.connect(self.worker.run)
+        self.preload_job.connect(self.worker.preload)
         self.worker.state.connect(self.on_state)
         self.worker.status.connect(self.on_status)
         self.worker.finished.connect(self.on_finished)
         self.worker.failed.connect(self.on_failed)
         self.thread.start()
+        self.preload_job.emit(dict(self.opts))  # compile and warm up the models right away
 
         root = QWidget()
         root.setObjectName("root")
@@ -790,103 +1000,78 @@ class MainWindow(QMainWindow):
         rl.setContentsMargins(0, 0, 0, 0)
         rl.setSpacing(0)
         rl.addWidget(self._build_nav())
-        main = QWidget()
-        ml = QVBoxLayout(main)
-        ml.setContentsMargins(0, 0, 0, 0)
-        ml.setSpacing(0)
-        ml.addWidget(self._build_header())
         self.stack = QStackedWidget()
-        self.page_upload = self._scroll(self._build_upload())
-        self.page_progress = self._scroll(self._build_progress())
-        self.page_results = self._scroll(self._build_results())
-        for pg in (self.page_upload, self.page_progress, self.page_results):
-            self.stack.addWidget(pg)
-        ml.addWidget(self.stack, 1)
-        rl.addWidget(main, 1)
+        self.stack.addWidget(self._page(self._build_analyze()))
+        self.stack.addWidget(self._page(self._build_results()))
+        rl.addWidget(self.stack, 1)
         self.setCentralWidget(root)
+        self._build_toast(root)
 
         for seq, fn in ((QKeySequence("Ctrl+O"), self.open_dialog), (QKeySequence(Qt.Key_Space), self._space),
-                        (QKeySequence(Qt.Key_Escape), self.cancel)):
+                        (QKeySequence(Qt.Key_Escape), self.cancel),
+                        (QKeySequence(Qt.Key_Left), lambda: self._seek_by(-5.0)),
+                        (QKeySequence(Qt.Key_Right), lambda: self._seek_by(5.0)),
+                        (QKeySequence(Qt.Key_Delete), self._delete_shown),
+                        (QKeySequence(Qt.Key_F), self._full_active)):
             a = QAction(self)
             a.setShortcut(seq)
             a.triggered.connect(fn)
             self.addAction(a)
-        self.set_theme("dark")
+        try:
+            QApplication.styleHints().colorSchemeChanged.connect(lambda _s: self.set_theme(self.theme_mode))
+        except AttributeError:
+            pass
+        self.set_theme("auto")
         self._refresh_recent()
-        self._set_system("ready")
-        self.go("upload")
+        self.go("analyze")
+        # "Test 0 ms": show the model status only if loading takes noticeably long
+        QTimer.singleShot(200, lambda: self.load_note.setVisible(not self.models_ready))
 
-    # ---------------------------------------------------------- layout: navigation + header
+    # ---------------------------------------------------------- layout
     def _build_nav(self) -> QWidget:
         nav = QWidget()
         nav.setObjectName("nav")
-        nav.setFixedWidth(224)
+        nav.setFixedWidth(200)
         v = QVBoxLayout(nav)
-        v.setContentsMargins(12, 27, 12, 24)
-        v.setSpacing(0)
-        brand = QHBoxLayout()
-        brand.setContentsMargins(12, 0, 0, 0)
-        brand.setSpacing(10)
-        mark = label("R", "brandMark")
-        mark.setFixedSize(30, 30)
-        mark.setAlignment(Qt.AlignCenter)
-        brand.addWidget(mark)
-        brand.addWidget(label("RESCUE", "brand"))
-        sub = label("LENS", "brandSub")
-        brand.addWidget(sub)
-        brand.addStretch(1)
-        v.addLayout(brand)
-        v.addSpacing(54)
-        sec = label("PRZESTRZEŃ ROBOCZA", "section")
-        sec.setContentsMargins(12, 0, 0, 0)
-        v.addWidget(sec)
-        v.addSpacing(21)
-        self.nav_new = self._nav_item("＋      Nowa analiza", lambda: self.go("upload") if not self.busy else self.go("progress"))
-        self.nav_recordings = self._nav_item("▤      Moje nagrania", self._show_recordings)
-        self.nav_reports = self._nav_item("▥      Raporty", self._show_last_report)
-        for b in (self.nav_new, self.nav_recordings, self.nav_reports):
-            v.addWidget(b)
-            v.addSpacing(9)
-        v.addStretch(1)
-        card = frame("statusCard")
-        card.setFixedHeight(98)
-        cl = QVBoxLayout(card)
-        cl.setContentsMargins(14, 12, 14, 12)
-        cl.setSpacing(6)
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        self.sys_dot = label("●", "ok11")
-        self.sys_text = label("System gotowy", "text12m")
-        row.addWidget(self.sys_dot)
-        row.addWidget(self.sys_text)
-        row.addStretch(1)
-        cl.addLayout(row)
-        dev = "/".join(d for d in ("NPU", "GPU", "CPU") if any(a.startswith(d) for a in self.devs)) or "CPU"
-        cl.addWidget(label("Detekcja obrazu · OpenVINO", "small"))
-        cl.itemAt(cl.count() - 1).widget().setToolTip(f"Dostępne urządzenia: {dev}")
-        cl.addWidget(label(f"Metoda: {MODEL_NAME}", "small"))
-        wrap = QHBoxLayout()
-        wrap.setContentsMargins(4, 0, 4, 0)
-        wrap.addWidget(card)
-        v.addLayout(wrap)
-        v.addSpacing(38)
-        sep = hline()
-        v.addWidget(sep)
+        v.setContentsMargins(12, 24, 12, 16)
+        v.setSpacing(4)
+        brand = label("LAmpki", "brand")
+        brand.setContentsMargins(14, 0, 0, 0)
+        v.addWidget(brand)
         v.addSpacing(24)
-        help_btn = QPushButton("?     Centrum pomocy")
-        help_btn.setObjectName("navSmall")
-        help_btn.setContentsMargins(15, 0, 0, 0)
-        help_btn.setStyleSheet("padding-left:15px;")
-        help_btn.setCursor(Qt.PointingHandCursor)
-        help_btn.clicked.connect(self._help)
-        v.addWidget(help_btn)
-        v.addSpacing(36)
+        self.nav_new = self._nav_item("Detekcja na żywo", lambda: self.go("analyze"),
+                                      "Analiza nagrania na żywo (Ctrl+O wybiera plik)")
+        self.nav_reports = self._nav_item("Wyniki analiz", self._show_last_report,
+                                          "Przeanalizowane nagrania, parametry i JSON")
+        v.addWidget(self.nav_new)
+        v.addWidget(self.nav_reports)
+        v.addStretch(1)
+        seg = frame("seg")
+        seg.setFixedHeight(36)
+        sl = QHBoxLayout(seg)
+        sl.setContentsMargins(3, 3, 3, 3)
+        sl.setSpacing(2)
+        self.theme_btns = {}
+        for mode, text, tip in (("auto", "Auto", "Motyw systemu"), ("light", "Jasny", "Jasny motyw"),
+                                ("dark", "Ciemny", "Ciemny motyw")):
+            b = QPushButton(text)
+            b.setObjectName("segBtn")
+            b.setFixedHeight(28)
+            b.setToolTip(tip)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setFocusPolicy(Qt.TabFocus)
+            b.clicked.connect(lambda _=False, m=mode: self.set_theme(m))
+            sl.addWidget(b)
+            self.theme_btns[mode] = b
+        v.addWidget(seg)
+        v.addSpacing(8)
         foot = QHBoxLayout()
-        foot.setContentsMargins(13, 0, 12, 0)
+        foot.setContentsMargins(4, 0, 4, 0)
         settings = QPushButton("Ustawienia")
         settings.setObjectName("navSmall")
         settings.setStyleSheet("font-size:12px;")
         settings.setCursor(Qt.PointingHandCursor)
+        settings.setFocusPolicy(Qt.TabFocus)
         settings.clicked.connect(self._settings)
         foot.addWidget(settings)
         foot.addStretch(1)
@@ -894,279 +1079,364 @@ class MainWindow(QMainWindow):
         v.addLayout(foot)
         return nav
 
-    def _nav_item(self, text: str, fn) -> QPushButton:
+    def _nav_item(self, text: str, fn, tip: str) -> QPushButton:
         b = QPushButton(text)
         b.setObjectName("navItem")
-        b.setFixedHeight(46)
+        b.setFixedHeight(40)
+        b.setToolTip(tip)
+        b.setCursor(Qt.PointingHandCursor)
+        b.setFocusPolicy(Qt.TabFocus)
+        b.clicked.connect(fn)
+        return b
+
+    @staticmethod
+    def _page(page: QWidget) -> QWidget:
+        """Full-width page with an 8 pt grid margin."""
+        holder = QWidget()
+        holder.setObjectName("page")
+        hl = QHBoxLayout(holder)
+        hl.setContentsMargins(24, 24, 24, 24)
+        hl.addWidget(page, 1)
+        return holder
+
+    # ---------------------------------------------------------- screen 1: live analysis
+    def _build_analyze(self) -> QWidget:
+        page = QWidget()
+        page.setObjectName("page")
+        self.analyze_stack = QStackedWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.analyze_stack)
+
+        # upload: one large drop field, content centred
+        self.drop = DropZone()
+        self.drop.dropped.connect(self.start)
+        dl = QVBoxLayout(self.drop)
+        dl.setSpacing(16)
+        dl.addStretch(1)
+        icon = label("▷", "dropIcon")
+        icon.setFixedSize(64, 64)
+        icon.setAlignment(Qt.AlignCenter)
+        icon.setContentsMargins(4, 0, 0, 0)  # optical centre of the play triangle
+        dl.addWidget(icon, 0, Qt.AlignHCenter)
+        dl.addSpacing(8)
+        dl.addWidget(label("Upuść film tutaj", "h4"), 0, Qt.AlignHCenter)
+        dl.addSpacing(8)
+        pick = QPushButton("Wybierz plik")
+        pick.setObjectName("primary")
+        pick.setFixedSize(160, 44)
+        pick.setToolTip("Wybierz plik (Ctrl+O)")
+        pick.setCursor(Qt.PointingHandCursor)
+        pick.clicked.connect(self.open_dialog)
+        dl.addWidget(pick, 0, Qt.AlignHCenter)
+        self.load_note = label("Przygotowywanie modeli…", "small")
+        self.load_note.hide()
+        dl.addWidget(self.load_note, 0, Qt.AlignHCenter)
+        dl.addStretch(1)
+        self.analyze_stack.addWidget(self.drop)
+
+        # analysis: live player that stays on screen afterwards
+        view = QWidget()
+        vv = QVBoxLayout(view)
+        vv.setContentsMargins(0, 0, 0, 0)
+        vv.setSpacing(16)
+        top = QHBoxLayout()
+        top.setSpacing(16)
+        self.an_file = label("—", "h5")
+        self.an_meta = tabular(label("—", "body12"))
+        top.addWidget(self.an_file)
+        top.addWidget(self.an_meta)
+        top.addStretch(1)
+        self.an_status = label("●  Analiza na żywo", "pillSoft")
+        self.an_status.setMinimumWidth(170)  # no layout shift when the text changes
+        self.an_status.setAlignment(Qt.AlignCenter)
+        top.addWidget(self.an_status)
+        vv.addLayout(top)
+        self.aplayer = Player()
+        self.aplayer.live_paused.connect(self._on_live_paused)
+        vv.addWidget(self.aplayer, 1)
+        bottom = QHBoxLayout()
+        bottom.setSpacing(8)
+        self.an_info = tabular(label("", "remain"))
+        bottom.addWidget(self.an_info)
+        bottom.addStretch(1)
+        self.btn_report = QPushButton("Wyniki")
+        self.btn_report.setObjectName("secondary")
+        self.btn_report.setFixedHeight(40)
+        self.btn_report.setCursor(Qt.PointingHandCursor)
+        self.btn_report.setToolTip("Wyniki tego nagrania")
+        self.btn_report.clicked.connect(lambda: self.show_results(self.log) if self.log is not None else None)
+        bottom.addWidget(self.btn_report)
+        self.btn_reset = QPushButton("Nowe nagranie")
+        self.btn_reset.setObjectName("primary")
+        self.btn_reset.setFixedSize(150, 40)
+        self.btn_reset.setCursor(Qt.PointingHandCursor)
+        self.btn_reset.setToolTip("Zakończ i wybierz kolejny film (Esc przerywa analizę)")
+        self.btn_reset.clicked.connect(self.reset)
+        bottom.addWidget(self.btn_reset)
+        vv.addLayout(bottom)
+        self.analyze_stack.addWidget(view)
+        return page
+
+    # ---------------------------------------------------------- screen 2: reports
+    def _build_results(self) -> QWidget:
+        page = QWidget()
+        page.setObjectName("page")
+        row = QHBoxLayout(page)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(24)
+
+        # left: analysed recordings
+        left = frame("card")
+        left.setFixedWidth(248)
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(8, 16, 8, 8)
+        lv.setSpacing(8)
+        hrow = QHBoxLayout()
+        hrow.setContentsMargins(8, 0, 0, 0)
+        hrow.addWidget(label("Nagrania", "h8"))
+        hrow.addStretch(1)
+        hrow.addWidget(self._panel_btn("‹", "Schowaj listę nagrań", lambda: self._toggle_panel("left")))
+        lv.addLayout(hrow)
+        self.rec_box = QWidget()
+        self.rec_box.setObjectName("eventsBox")
+        self.rec_box.setStyleSheet("QWidget#eventsBox { background:transparent; }")
+        self.rec_lay = QVBoxLayout(self.rec_box)
+        self.rec_lay.setContentsMargins(0, 0, 0, 0)
+        self.rec_lay.setSpacing(2)
+        rs = QScrollArea()
+        rs.setWidgetResizable(True)
+        rs.setWidget(self.rec_box)
+        rs.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background:transparent; }")
+        lv.addWidget(rs, 1)
+        self.left_full = left
+        self.left_strip = self._panel_strip("›", "Pokaż listę nagrań", lambda: self._toggle_panel("left"))
+        row.addWidget(left)
+        row.addWidget(self.left_strip)
+
+        # centre: video and timeline
+        self.res_center = QStackedWidget()
+        center = QWidget()
+        cv = QVBoxLayout(center)
+        cv.setContentsMargins(0, 0, 0, 0)
+        cv.setSpacing(16)
+        self.player = Player()
+        self.player.aspect_fit = True
+        self.player.position.connect(self._on_position)
+        cv.addWidget(self.player)
+        self.timeline_card = tl = frame("card")
+        tl.setFixedHeight(132)
+        tv = QVBoxLayout(tl)
+        tv.setContentsMargins(16, 12, 16, 12)
+        tv.setSpacing(8)
+        th = QHBoxLayout()
+        th.setSpacing(24)
+        th.addWidget(label("Oś czasu wykryć", "h8"))
+        th.addStretch(1)
+        self.legend = QHBoxLayout()
+        self.legend.setSpacing(24)
+        th.addLayout(self.legend)
+        tv.addLayout(th)
+        self.timeline = Timeline()
+        self.timeline.seek.connect(lambda t: self.player.seek_time(t))
+        tv.addWidget(self.timeline, 1)
+        cv.addWidget(tl)
+        cv.addStretch(1)
+        self.res_center.addWidget(center)
+        empty = frame("card")
+        el = QVBoxLayout(empty)
+        el.addStretch(1)
+        el.addWidget(label("Nie ma jeszcze wyników", "h5"), 0, Qt.AlignHCenter)
+        el.addWidget(label("Wyniki pojawią się po analizie nagrania.", "body13"), 0, Qt.AlignHCenter)
+        el.addSpacing(8)
+        add = QPushButton("Dodaj nagranie")
+        add.setObjectName("primary")
+        add.setFixedSize(160, 40)
+        add.setCursor(Qt.PointingHandCursor)
+        add.clicked.connect(lambda: (self.go("analyze"), self.open_dialog()))
+        el.addWidget(add, 0, Qt.AlignHCenter)
+        el.addStretch(1)
+        self.res_center.addWidget(empty)
+        row.addWidget(self.res_center, 1)
+
+        # right: key parameters, per-frame JSON and the report JSON
+        self.res_right = right = frame("card")
+        right.setFixedWidth(348)
+        rv = QVBoxLayout(right)
+        rv.setContentsMargins(16, 8, 16, 16)
+        rv.setSpacing(0)
+        self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
+        self.tabs.tabBar().setDrawBase(False)
+        self.tabs.setCornerWidget(self._panel_btn("›", "Schowaj panel parametrów", lambda: self._toggle_panel("right")),
+                                  Qt.TopRightCorner)
+
+        params = QWidget()
+        params.setObjectName("eventsBox")
+        params.setStyleSheet("QWidget#eventsBox { background:transparent; }")
+        pv = QVBoxLayout(params)
+        pv.setContentsMargins(0, 16, 0, 0)
+        pv.setSpacing(0)
+        self.res_verdict = label("—", "pillNeu")
+        pv.addWidget(self.res_verdict, 0, Qt.AlignLeft)
+        pv.addSpacing(16)
+        self.kv = {}
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(16)
+        grid.setVerticalSpacing(8)
+        for i, (key, text) in enumerate((("vehicles", "Pojazdy służb"), ("lights", "Światła aktywne"),
+                                         ("alarm_v", "Alarm pojazdu od"), ("alarm_l", "Alarm świateł od"),
+                                         ("fps", "Średni FPS"), ("length", "Długość"), ("size", "Rozdzielczość"),
+                                         ("method", "Metoda"))):
+            grid.addWidget(label(text, "kvKey"), i, 0)
+            val = tabular(label("—", "kvVal"))
+            grid.addWidget(val, i, 1)
+            self.kv[key] = val
+        grid.setColumnStretch(1, 1)
+        pv.addLayout(grid)
+        pv.addSpacing(24)
+        pv.addWidget(label("Wykrycia", "h8"))
+        pv.addSpacing(4)
+        pv.addWidget(label("Kliknij, aby przejść do tego momentu.", "small"))
+        pv.addSpacing(8)
+        self.events_box = QWidget()
+        self.events_box.setObjectName("eventsBox")
+        self.events_box.setStyleSheet("QWidget#eventsBox { background:transparent; }")
+        self.events_lay = QVBoxLayout(self.events_box)
+        self.events_lay.setContentsMargins(0, 0, 0, 0)
+        self.events_lay.setSpacing(8)
+        es = QScrollArea()
+        es.setWidgetResizable(True)
+        es.setWidget(self.events_box)
+        es.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background:transparent; }")
+        pv.addWidget(es, 1)
+        self.tabs.addTab(params, "Parametry")
+
+        mono = QFontDatabase.systemFont(QFontDatabase.FixedFont)
+        fj = QWidget()
+        fv = QVBoxLayout(fj)
+        fv.setContentsMargins(0, 16, 0, 0)
+        fv.setSpacing(8)
+        self.json_frame_lbl = tabular(label("Klatka —", "small"))
+        fv.addWidget(self.json_frame_lbl)
+        self.json_frame = QPlainTextEdit()
+        self.json_frame.setReadOnly(True)
+        self.json_frame.setFont(mono)
+        fv.addWidget(self.json_frame, 1)
+        self.tabs.addTab(fj, "JSON klatki")
+
+        rj = QWidget()
+        rjv = QVBoxLayout(rj)
+        rjv.setContentsMargins(0, 16, 0, 0)
+        rjv.setSpacing(8)
+        self.json_report_lbl = label("", "small")
+        self.json_report_lbl.setWordWrap(True)
+        rjv.addWidget(self.json_report_lbl)
+        self.json_report = QPlainTextEdit()
+        self.json_report.setReadOnly(True)
+        self.json_report.setFont(mono)
+        rjv.addWidget(self.json_report, 1)
+        self.tabs.addTab(rj, "Raport JSON")
+        rv.addWidget(self.tabs, 1)
+        self.right_strip = self._panel_strip("‹", "Pokaż parametry i JSON", lambda: self._toggle_panel("right"))
+        row.addWidget(right)
+        row.addWidget(self.right_strip)
+        self.event_cards: list[tuple[QFrame, dict]] = []
+        return page
+
+    def _panel_btn(self, text: str, tip: str, fn) -> QPushButton:
+        b = QPushButton(text)
+        b.setObjectName("rowDel")
+        b.setStyleSheet("font-size:16px;")
+        b.setFixedSize(32, 32)
+        b.setToolTip(tip)
         b.setCursor(Qt.PointingHandCursor)
         b.clicked.connect(fn)
         return b
 
-    def _build_header(self) -> QWidget:
-        head = QWidget()
-        head.setObjectName("header")
-        head.setAttribute(Qt.WA_StyledBackground, True)
-        head.setFixedHeight(88)
-        h = QHBoxLayout(head)
-        h.setContentsMargins(48, 0, 48, 1)
-        h.setSpacing(16)
-        h.addWidget(label("Przestrzeń robocza", "crumb"))
-        h.addWidget(label("/", "crumbSep"))
-        self.crumb = label("Nowa analiza", "crumbNow")
-        h.addWidget(self.crumb)
-        h.addStretch(1)
-        h.addWidget(label("●  Prywatna sesja", "body12"))
-        h.addSpacing(44)
-        seg = frame("seg")
-        seg.setFixedSize(224, 40)
-        sl = QHBoxLayout(seg)
-        sl.setContentsMargins(3, 3, 3, 3)
-        sl.setSpacing(4)
-        self.btn_light = QPushButton("☼  Jasny")
-        self.btn_dark = QPushButton("◐  Ciemny")
-        for b, name in ((self.btn_light, "light"), (self.btn_dark, "dark")):
-            b.setObjectName("segBtn")
-            b.setFixedHeight(32)
-            b.setCursor(Qt.PointingHandCursor)
-            b.clicked.connect(lambda _=False, n=name: self.set_theme(n))
-            sl.addWidget(b)
-        h.addWidget(seg)
-        return head
+    def _panel_strip(self, text: str, tip: str, fn) -> QFrame:
+        """Narrow bar shown in place of a hidden side panel; a click anywhere on it shows the panel again."""
+        strip = Clickable()
+        strip.setObjectName("card")
+        strip.setFixedWidth(40)
+        strip.setCursor(Qt.PointingHandCursor)
+        strip.setToolTip(tip)
+        strip.clicked.connect(fn)
+        sl = QVBoxLayout(strip)
+        sl.setContentsMargins(4, 12, 4, 12)
+        sl.addWidget(self._panel_btn(text, tip, fn), 0, Qt.AlignHCenter)
+        sl.addStretch(1)
+        strip.hide()
+        return strip
 
-    def _scroll(self, page: QWidget) -> QScrollArea:
-        holder = QWidget()
-        holder.setObjectName("page")
-        hl = QHBoxLayout(holder)
-        hl.setContentsMargins(48, 36, 48, 36)
-        page.setMaximumWidth(1120)
-        hl.addWidget(page, 1)
-        sa = QScrollArea()
-        sa.setWidgetResizable(True)
-        sa.setWidget(holder)
-        return sa
-
-    @staticmethod
-    def _heading(eyebrow: QLabel, title: QLabel, sub: QWidget, lay: QVBoxLayout) -> None:
-        lay.addWidget(eyebrow)
-        lay.addSpacing(14)
-        lay.addWidget(title)
-        lay.addSpacing(10)
-        lay.addWidget(sub)
-
-    # ---------------------------------------------------------- screen 1: new analysis
-    def _build_upload(self) -> QWidget:
-        page = QWidget()
-        page.setObjectName("page")
-        v = QVBoxLayout(page)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(0)
-        self._heading(label("ANALIZA NAGRANIA", "eyebrow"), label("Nowe nagranie. Pełniejszy obraz.", "h1"),
-                      label("Prześlij film. Rozpoznaj pojazdy służb i sprawdź, czy ich światła ostrzegawcze są aktywne.",
-                            "sub"), v)
-        v.addSpacing(30)
-
-        card = frame("cardLg")
-        card.setMinimumHeight(474)
-        ch = QHBoxLayout(card)
-        ch.setContentsMargins(0, 0, 0, 0)
-        ch.setSpacing(0)
-        left = QWidget()
-        left.setObjectName("cardInner")
-        left.setStyleSheet("QWidget#cardInner { background:transparent; }")
-        lv = QVBoxLayout(left)
-        lv.setContentsMargins(32, 30, 32, 24)
-        lv.setSpacing(0)
-        chip = label("KROK 1 Z 3", "chip")
-        chip.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-        lv.addWidget(chip, 0, Qt.AlignLeft)
-        lv.addSpacing(22)
-        lv.addWidget(label("Zacznij od swojego filmu.", "h3"))
-        lv.addSpacing(12)
-        lv.addWidget(label("Dodaj nagranie z wideorejestratora — resztą zajmie się analiza.", "body13"))
-        lv.addSpacing(34)
-        drop = DropZone()
-        drop.setFixedHeight(122)
-        drop.dropped.connect(self.start)
-        dl = QHBoxLayout(drop)
-        dl.setContentsMargins(19, 0, 20, 0)
-        dl.setSpacing(18)
-        icon = label("▷", "dropIcon")
-        icon.setFixedSize(56, 56)
-        icon.setAlignment(Qt.AlignCenter)
-        dl.addWidget(icon)
-        tv = QVBoxLayout()
-        tv.setSpacing(8)
-        tv.addStretch(1)
-        tv.addWidget(label("Nagranie z kamerki", "h5"))
-        tv.addWidget(label("Upuść film tutaj lub wybierz plik.", "body12"))
-        tv.addStretch(1)
-        dl.addLayout(tv, 1)
-        pick = QPushButton("＋  Wybierz plik")
-        pick.setObjectName("primary")
-        pick.setFixedSize(182, 46)
-        pick.setCursor(Qt.PointingHandCursor)
-        pick.clicked.connect(self.open_dialog)
-        dl.addWidget(pick)
-        lv.addWidget(drop)
-        lv.addSpacing(20)
-        fmts = QHBoxLayout()
-        fmts.setContentsMargins(1, 0, 0, 0)
-        fmts.setSpacing(0)
-        fmts.addWidget(label("MP4, MOV, AVI, MKV", "fmt"))
-        fmts.addSpacing(40)
-        fmts.addWidget(label("Przetwarzanie lokalne", "body12"))
-        fmts.addSpacing(40)
-        fmts.addWidget(label("Bez wysyłania do chmury", "body12"))
-        fmts.addStretch(1)
-        lv.addLayout(fmts)
-        lv.addSpacing(30)
-        lv.addWidget(hline())
-        lv.addSpacing(28)
-        self.sample = next((s for s in SAMPLES if s.exists()), None)
-        lv.addWidget(label("Nie masz nagrania pod ręką?", "body13"))
-        lv.addSpacing(8)
-        demo = QPushButton("Zobacz przykładową analizę  →")
-        demo.setObjectName("link")
-        demo.setCursor(Qt.PointingHandCursor)
-        demo.setEnabled(self.sample is not None)
-        demo.setToolTip(str(self.sample) if self.sample else "Brak przykładowego nagrania na tym komputerze")
-        demo.clicked.connect(lambda: self.start(str(self.sample)))
-        lv.addWidget(demo, 0, Qt.AlignLeft)
-        lv.addStretch(1)
-        ch.addWidget(left, 1)
-
-        right = frame("cardAlt")
-        right.setFixedWidth(416)
-        rv = QVBoxLayout(right)
-        rv.setContentsMargins(28, 35, 28, 28)
-        rv.setSpacing(0)
-        rv.addWidget(label("CO ZNAJDZIESZ W WYNIKACH", "colHead"))
-        rv.addSpacing(24)
-        rv.addWidget(label("Dwie niezależne oceny.", "h4"))
-        rv.addSpacing(28)
-        rv.addLayout(self._assessment("01", "Typ pojazdu", ["Karetka, policja lub straż pożarna.",
-                                                             "Także z wyłączonymi światłami."]))
-        rv.addSpacing(22)
-        rv.addWidget(hline())
-        rv.addSpacing(26)
-        pills = QHBoxLayout()
-        pills.setSpacing(8)
-        pills.addWidget(label("●  Aktywne", "pillOk"))
-        pills.addWidget(label("○  Nieaktywne", "pillNeu"))
-        pills.addStretch(1)
-        rv.addLayout(self._assessment("02", "Światła ostrzegawcze", [], pills,
-                                      "Nie można ocenić? Zaznaczymy niepewność."))
-        rv.addStretch(1)
-        rv.addWidget(label("Dodatkowo: oś czasu wykryć i wideo z adnotacjami.", "addFmt"))
-        rv.addSpacing(26)
-        rv.addWidget(label("1. Dodaj film  →  2. Analiza  →  3. Wyniki", "small"))
-        ch.addWidget(right)
-        v.addWidget(card)
-        v.addSpacing(39)
-
-        head = QHBoxLayout()
-        head.addWidget(label("Twoje ostatnie nagrania", "h2"))
-        head.addStretch(1)
-        self.btn_all = QPushButton("Zobacz wszystkie  →")
-        self.btn_all.setObjectName("linkSm")
-        self.btn_all.setCursor(Qt.PointingHandCursor)
-        self.btn_all.clicked.connect(self._toggle_all)
-        head.addWidget(self.btn_all)
-        v.addLayout(head)
-        v.addSpacing(18)
-        self.recent = frame("table")
-        self.recent_lay = QVBoxLayout(self.recent)
-        self.recent_lay.setContentsMargins(0, 0, 0, 0)
-        self.recent_lay.setSpacing(0)
-        v.addWidget(self.recent)
-        v.addSpacing(34)
-        v.addWidget(label("Nagrania są analizowane lokalnie na tym komputerze; wyniki zapisujemy w output/app.", "small"))
-        v.addStretch(1)
-        return page
-
-    @staticmethod
-    def _assessment(num: str, title: str, lines: list[str], extra=None, note: str | None = None) -> QHBoxLayout:
-        row = QHBoxLayout()
-        row.setSpacing(0)
-        n = label(num, "num")
-        n.setFixedWidth(37)
-        n.setAlignment(Qt.AlignLeft | Qt.AlignTop)
-        n.setContentsMargins(0, 3, 0, 0)
-        row.addWidget(n, 0, Qt.AlignTop)
-        col = QVBoxLayout()
-        col.setSpacing(6)
-        col.addWidget(label(title, "h6"))
-        col.addSpacing(4)
-        for line in lines:
-            col.addWidget(label(line, "body12"))
-        if extra is not None:
-            col.addSpacing(6)
-            col.addLayout(extra)
-        if note:
-            col.addSpacing(10)
-            col.addWidget(label(note, "small"))
-        row.addLayout(col, 1)
-        return row
+    def _toggle_panel(self, side: str) -> None:
+        """Hide or show a side panel of the results screen; the video takes the freed width."""
+        full, strip = (self.left_full, self.left_strip) if side == "left" else (self.res_right, self.right_strip)
+        if side == "right" and self.res_center.currentIndex() == 1:
+            return   # nothing to show without results
+        hide = full.isVisible()
+        full.setVisible(not hide)
+        strip.setVisible(hide)
+        self.panels[side] = not hide
+        QTimer.singleShot(0, self._fit_report_video)
 
     def _refresh_recent(self) -> None:
-        while self.recent_lay.count():
-            it = self.recent_lay.takeAt(0)
+        """Fill the recordings list of the reports screen."""
+        while self.rec_lay.count():
+            it = self.rec_lay.takeAt(0)
             if it.widget():
                 it.widget().deleteLater()
-        cols = (24, 470, 680, 884)
-        head = QWidget()
-        head.setFixedHeight(42)
-        for x, text in zip(cols, ("NAGRANIE", "DODANO", "STATUS", "WYKRYCIA")):
-            lb = label(text, "colHead")
-            lb.setParent(head)
-            lb.move(x, 16)
-        self.recent_lay.addWidget(head)
-        self.recent_lay.addWidget(hline())
+        self.rec_rows = []
         rows = list(reversed(self.history))
-        self.btn_all.setVisible(len(rows) > 3)
-        self.btn_all.setText("Pokaż mniej  ←" if self.show_all else "Zobacz wszystkie  →")
         if not rows:
-            empty = QWidget()
-            empty.setFixedHeight(61)
-            lb = label("Brak nagrań w tej sesji. Dodaj pierwszy film powyżej.", "body12")
-            lb.setParent(empty)
-            lb.move(24, 22)
-            self.recent_lay.addWidget(empty)
-            return
-        for log in rows if self.show_all else rows[:3]:
-            row = Clickable()
-            row.setObjectName("row")
-            row.setFixedHeight(61)
+            lb = label("Przeanalizowane nagrania pojawią się tutaj.", "small", wrap=True)
+            lb.setContentsMargins(8, 8, 8, 8)
+            self.rec_lay.addWidget(lb)
+        for log in rows:
+            r = Clickable()
+            r.setObjectName("listRow")
+            r.setFixedHeight(56)
             done = log.outputs.get("status") == "done"
-            row.setCursor(Qt.PointingHandCursor if done else Qt.ArrowCursor)
-            row.clicked.connect(lambda lg=log: self.show_results(lg) if lg.outputs.get("status") == "done" else None)
-            icon = label("▷", "rowIcon")
-            icon.setParent(row)
-            icon.move(24, 16)
-            name = label(log.path.name, "text13m")
-            name.setParent(row)
-            name.move(60, 12)
-            meta = label(f"{mmss(log.duration_s)}  ·  {human_size(log.path)}", "small")
-            meta.setParent(row)
-            meta.move(60, 33)
-            added = label(when(log.added), "body12")
-            added.setParent(row)
-            added.move(470, 20)
+            r.setCursor(Qt.PointingHandCursor if done else Qt.ArrowCursor)
+            r.clicked.connect(lambda lg=log: self.show_results(lg) if lg.outputs.get("status") == "done" else None)
+            g = QGridLayout(r)
+            g.setContentsMargins(12, 8, 12, 8)
+            g.setHorizontalSpacing(8)
+            g.setVerticalSpacing(2)
+            name = label("", "text13m")
+            elide_middle(log.path.name, name, 140)
+            g.addWidget(name, 0, 0)
+            g.addWidget(tabular(label(f"{when(log.added)}  ·  {mmss(log.duration_s)}", "small")), 1, 0)
             st = log.outputs.get("status", "running")
-            text, role = {"done": ("✓  Zakończona", "pillOk"), "cancelled": ("–  Przerwana", "pillNeu"),
-                          "error": ("!  Błąd", "pillWarn")}.get(st, ("●  W toku", "pillSoft"))
-            pill = label(text, role)
-            pill.setParent(row)
-            pill.move(680, 14)
             n = log.outputs.get("events")
-            cnt = label("—" if n is None else f"{n} {self._plural(n)}", "text12")
-            cnt.setParent(row)
-            cnt.move(884, 20)
-            if done:
-                arr = label("→", "chev")
-                arr.setParent(row)
-                arr.move(1070, 16)
-            self.recent_lay.addWidget(row)
+            text, role, tip = {
+                "done": (f"✓ {n}", "pillOk", f"Zakończona · {n} {self._plural(n or 0)}"),
+                "cancelled": ("– Przerwana", "pillNeu", "Analiza przerwana"),
+                "error": ("! Błąd", "pillWarn", "Błąd analizy"),
+            }.get(st, ("● W toku", "pillSoft", "Analiza w toku"))
+            pill = label(text, role)
+            pill.setToolTip(tip)
+            g.addWidget(pill, 0, 1, 2, 1, Qt.AlignRight | Qt.AlignVCenter)
+            if st != "running":
+                rm = QPushButton("✕")
+                rm.setObjectName("rowDel")
+                rm.setFixedSize(28, 28)
+                rm.setCursor(Qt.PointingHandCursor)
+                rm.setToolTip("Usuń z listy (Delete)")
+                rm.clicked.connect(lambda _=False, lg=log: self.delete_log(lg))
+                g.addWidget(rm, 0, 2, 2, 1, Qt.AlignVCenter)
+            g.setColumnStretch(0, 1)
+            self.rec_lay.addWidget(r)
+            self.rec_rows.append((r, log))
+        self.rec_lay.addStretch(1)
+        self._mark_selected()
+
+    def _mark_selected(self) -> None:
+        for r, lg in getattr(self, "rec_rows", []):
+            sel = lg is self.result_log
+            if r.property("sel") != sel:
+                r.setProperty("sel", sel)
+                repolish(r)
 
     @staticmethod
     def _plural(n: int) -> str:
@@ -1174,288 +1444,6 @@ class MainWindow(QMainWindow):
             return "zdarzenie"
         return "zdarzenia" if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14 else "zdarzeń"
 
-    def _toggle_all(self) -> None:
-        self.show_all = not self.show_all
-        self._refresh_recent()
-
-    # ---------------------------------------------------------- screen 2: analysis in progress
-    def _build_progress(self) -> QWidget:
-        page = QWidget()
-        page.setObjectName("page")
-        v = QVBoxLayout(page)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(0)
-        self._heading(label("ANALIZA W TOKU", "eyebrow"), label("Szukamy tego, co ważne.", "h1"),
-                      label("Rozpoznajemy pojazdy służb i niezależnie oceniamy aktywność ich świateł ostrzegawczych.",
-                            "sub"), v)
-        v.addSpacing(30)
-        v.addWidget(self._steps_bar(2))
-        v.addSpacing(24)
-
-        row = QHBoxLayout()
-        row.setSpacing(24)
-        card = frame("card")
-        card.setMinimumHeight(530)
-        cv = QVBoxLayout(card)
-        cv.setContentsMargins(39, 23, 39, 30)
-        cv.setSpacing(0)
-        self.prog_status = label("●  Przetwarzanie nagrania", "pillSoft")
-        cv.addWidget(self.prog_status, 0, Qt.AlignHCenter)
-        cv.addSpacing(31)
-        self.ring = ProgressRing()
-        cv.addWidget(self.ring, 0, Qt.AlignHCenter)
-        cv.addSpacing(34)
-        self.prog_title = label("Rozpoznajemy pojazdy i stan świateł", "h9")
-        cv.addWidget(self.prog_title, 0, Qt.AlignHCenter)
-        cv.addSpacing(14)
-        cv.addWidget(label("Sprawdzamy typ pojazdu oraz miganie świateł w kolejnych klatkach.", "body13"), 0,
-                     Qt.AlignHCenter)
-        cv.addSpacing(22)
-        self.prog_remain = label("Przygotowanie…", "remain")
-        cv.addWidget(self.prog_remain, 0, Qt.AlignHCenter)
-        cv.addStretch(1)
-        self.prog_bar = Bar(5)
-        cv.addWidget(self.prog_bar)
-        cv.addSpacing(16)
-        foot = QHBoxLayout()
-        self.prog_time = label("00:00 z 00:00 nagrania", "small")
-        self.prog_frames = label("0 / 0 klatek", "small")
-        foot.addWidget(self.prog_time)
-        foot.addStretch(1)
-        foot.addWidget(self.prog_frames)
-        cv.addLayout(foot)
-        row.addWidget(card, 1)
-
-        side = frame("card")
-        side.setFixedWidth(376)
-        sv = QVBoxLayout(side)
-        sv.setContentsMargins(23, 24, 23, 28)
-        sv.setSpacing(0)
-        sv.addWidget(label("Krok po kroku", "h2"))
-        sv.addSpacing(40)
-        self.proc_steps = []
-        specs = [("Wczytanie nagrania", "Plik wczytany"), ("Przygotowanie modeli", "Modele OpenVINO"),
-                 ("Pojazdy i stan świateł", "Dwie niezależne oceny w toku"),
-                 ("Tworzenie raportu", "Pojazdy, światła i momenty wykryć")]
-        for i, (t, s) in enumerate(specs, 1):
-            r = QHBoxLayout()
-            r.setSpacing(18)
-            circ = label(str(i), "stepTodo")
-            circ.setFixedSize(30, 30)
-            circ.setStyleSheet("border-radius:15px;")
-            r.addWidget(circ, 0, Qt.AlignTop)
-            col = QVBoxLayout()
-            col.setSpacing(6)
-            tt = label(t, "text14m")
-            ss = label(s, "small")
-            col.addWidget(tt)
-            col.addWidget(ss)
-            r.addLayout(col, 1)
-            sv.addLayout(r)
-            self.proc_steps.append((circ, tt, ss, str(i)))
-            if i < len(specs):
-                conn = QHBoxLayout()
-                conn.setContentsMargins(14, 2, 0, 2)
-                ln = frame("vline")
-                ln.setFixedSize(1, 42)
-                conn.addWidget(ln)
-                conn.addStretch(1)
-                sv.addLayout(conn)
-        sv.addStretch(1)
-        sv.addWidget(hline())
-        sv.addSpacing(21)
-        sv.addWidget(label("Nie zamykaj tego okna.", "text12m"))
-        sv.addSpacing(8)
-        sv.addWidget(label("Wyniki pojawią się tutaj automatycznie.", "small"))
-        row.addWidget(side)
-        v.addLayout(row)
-        v.addSpacing(24)
-
-        strip = frame("strip")
-        strip.setFixedHeight(70)
-        sl = QHBoxLayout(strip)
-        sl.setContentsMargins(22, 0, 32, 0)
-        sl.setSpacing(16)
-        sl.addWidget(label("▷", "stripIcon"))
-        col = QVBoxLayout()
-        col.setSpacing(6)
-        col.addStretch(1)
-        self.prog_file = label("—", "text14m")
-        self.prog_meta = label("—", "body12")
-        col.addWidget(self.prog_file)
-        col.addWidget(self.prog_meta)
-        col.addStretch(1)
-        sl.addLayout(col, 1)
-        cancel = QPushButton("Anuluj analizę")
-        cancel.setObjectName("ghost")
-        cancel.setCursor(Qt.PointingHandCursor)
-        cancel.clicked.connect(self.cancel)
-        sl.addWidget(cancel)
-        v.addWidget(strip)
-        v.addStretch(1)
-        return page
-
-    def _steps_bar(self, current: int) -> QFrame:
-        bar = frame("strip")
-        bar.setFixedHeight(60)
-        h = QHBoxLayout(bar)
-        h.setContentsMargins(24, 0, 24, 0)
-        h.setSpacing(14)
-        names = ["Dodaj nagranie", "Analiza AI", "Sprawdź wyniki"]
-        for i, n in enumerate(names, 1):
-            role = "stepDone" if i < current else ("stepCur" if i == current else "stepNext")
-            c = label("✓" if i < current else str(i), role)
-            c.setFixedSize(28, 28)
-            c.setStyleSheet("border-radius:14px;")
-            h.addWidget(c)
-            h.addWidget(label(n, "text13m" if i == current else "body13"))
-            if i < len(names):
-                h.addStretch(1)
-                h.addWidget(label("→", "arrow"))
-                h.addStretch(1)
-        h.addStretch(2)
-        return bar
-
-    def _set_proc_step(self, active: int, subs: dict | None = None) -> None:
-        """Mark processing steps: ``< active`` done, ``== active`` in progress, rest pending."""
-        for i, (circ, tt, ss, num) in enumerate(self.proc_steps, 1):
-            role = "stepDone" if i < active else ("stepNow" if i == active else "stepTodo")
-            circ.setObjectName(role)
-            circ.setText("✓" if i < active else num)
-            repolish(circ)
-            tt.setStyleSheet("" if i <= active else f"color:{T['muted']};")
-            if subs and i in subs:
-                ss.setText(subs[i])
-
-    # ---------------------------------------------------------- screen 3: results
-    def _build_results(self) -> QWidget:
-        page = QWidget()
-        page.setObjectName("page")
-        v = QVBoxLayout(page)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(0)
-        top = QHBoxLayout()
-        col = QVBoxLayout()
-        col.setSpacing(0)
-        col.addWidget(label("●  ANALIZA ZAKOŃCZONA", "eyebrowOk"))
-        col.addSpacing(14)
-        col.addWidget(label("Ważne momenty. W jednym miejscu.", "h1s"))
-        col.addSpacing(10)
-        meta = QHBoxLayout()
-        meta.setSpacing(18)
-        self.res_file = label("—", "sub")
-        self.res_meta = label("—", "body13")
-        meta.addWidget(self.res_file)
-        meta.addWidget(self.res_meta)
-        meta.addStretch(1)
-        col.addLayout(meta)
-        top.addLayout(col, 1)
-        dl = QPushButton("↓  Pobierz raport")
-        dl.setObjectName("primary")
-        dl.setFixedSize(176, 44)
-        dl.setCursor(Qt.PointingHandCursor)
-        dl.clicked.connect(self.save_report)
-        top.addWidget(dl, 0, Qt.AlignVCenter)
-        v.addLayout(top)
-        v.addSpacing(26)
-
-        stats = QHBoxLayout()
-        stats.setSpacing(24)
-        self.stat_vals = {}
-        for key, text in (("vehicles", "Wykryte pojazdy służb"), (LIGHT_ACTIVE, "Światła aktywne"),
-                          (LIGHT_INACTIVE, "Światła nieaktywne"), (LIGHT_UNKNOWN, "Stan świateł nieokreślony")):
-            c = frame("cardSm")
-            c.setFixedHeight(86)
-            cl = QVBoxLayout(c)
-            cl.setContentsMargins(19, 12, 19, 14)
-            cl.setSpacing(4)
-            val = label("0", "big27ok" if key == LIGHT_ACTIVE else "big27")
-            cl.addWidget(val)
-            cl.addWidget(label(text, "body12"))
-            self.stat_vals[key] = val
-            stats.addWidget(c, 1)
-        v.addLayout(stats)
-        v.addSpacing(25)
-
-        row = QHBoxLayout()
-        row.setSpacing(24)
-        leftc = QVBoxLayout()
-        leftc.setSpacing(16)
-        self.player = Player()
-        self.player.position.connect(self._on_position)
-        leftc.addWidget(self.player, 1)
-        self.timeline_card = tl = frame("card")
-        tl.setFixedHeight(132)
-        tl.setStyleSheet("QFrame#card { border-radius:12px; }")
-        tv = QVBoxLayout(tl)
-        tv.setContentsMargins(19, 15, 19, 12)
-        tv.setSpacing(10)
-        th = QHBoxLayout()
-        th.setSpacing(28)
-        th.addWidget(label("Oś czasu wykryć", "h8"))
-        th.addStretch(1)
-        self.legend = QHBoxLayout()
-        self.legend.setSpacing(28)
-        th.addLayout(self.legend)
-        th.addSpacing(70)
-        tv.addLayout(th)
-        self.timeline = Timeline()
-        self.timeline.seek.connect(lambda t: self.player.seek_time(t))
-        tv.addWidget(self.timeline, 1)
-        leftc.addWidget(tl)
-        row.addLayout(leftc, 1)
-
-        evc = frame("card")
-        evc.setFixedWidth(360)
-        evc.setStyleSheet("QFrame#card { border-radius:12px; }")
-        ev = QVBoxLayout(evc)
-        ev.setContentsMargins(11, 19, 11, 16)
-        ev.setSpacing(0)
-        t1 = label("Pojazdy i stan świateł", "h7")
-        t1.setContentsMargins(8, 0, 0, 0)
-        ev.addWidget(t1)
-        ev.addSpacing(10)
-        t2 = label("Dwie niezależne oceny dla każdego wykrycia.", "small")
-        t2.setContentsMargins(8, 0, 0, 0)
-        ev.addWidget(t2)
-        ev.addSpacing(18)
-        self.events_box = QWidget()
-        self.events_box.setObjectName("eventsBox")
-        self.events_box.setStyleSheet("QWidget#eventsBox { background:transparent; }")
-        self.events_lay = QVBoxLayout(self.events_box)
-        self.events_lay.setContentsMargins(0, 0, 0, 0)
-        self.events_lay.setSpacing(12)
-        es = QScrollArea()
-        es.setWidgetResizable(True)
-        es.setWidget(self.events_box)
-        es.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background:transparent; }")
-        ev.addWidget(es, 1)
-        ev.addSpacing(12)
-        t3 = label("Procenty: pewność typu pojazdu i stanu świateł.", "tiny")
-        t3.setContentsMargins(8, 0, 0, 0)
-        ev.addWidget(t3)
-        row.addWidget(evc)
-        v.addLayout(row)
-        v.addSpacing(24)
-
-        info = frame("info")
-        info.setFixedHeight(68)
-        il = QHBoxLayout(info)
-        il.setContentsMargins(21, 0, 21, 0)
-        il.setSpacing(22)
-        il.addWidget(label("i", "infoIcon"))
-        icol = QVBoxLayout()
-        icol.setSpacing(8)
-        icol.addStretch(1)
-        icol.addWidget(label("Wykrycie pojazdu i aktywność świateł to niezależne wyniki.", "text13m"))
-        icol.addWidget(label("Nie można ocenić świateł? To nie znaczy, że są wyłączone. Zweryfikuj nagranie; "
-                             "sam typ pojazdu nie określa uprzywilejowania.", "body12"))
-        icol.addStretch(1)
-        il.addLayout(icol, 1)
-        v.addWidget(info)
-        v.addStretch(1)
-        self.event_cards: list[tuple[QFrame, dict]] = []
-        return page
 
     def _event_card(self, e: dict) -> QFrame:
         card = Clickable()
@@ -1494,15 +1482,31 @@ class MainWindow(QMainWindow):
         return card
 
     def show_results(self, log: AnalysisLog) -> None:
-        """Fill and show the results screen for an analysis."""
+        """Show the report of an analysed recording."""
+        self.aplayer.pause()
         self.result_log = log
+        self.res_center.setCurrentIndex(0)
+        self.res_right.setVisible(self.panels["right"])
+        self.right_strip.setVisible(not self.panels["right"])
         events = log.events()
         summ = log.summary(events)
-        for k, w in self.stat_vals.items():
-            w.setText(str(summ[k]))
-        self.res_file.setText(log.path.name)
+        found = summ["vehicles"] > 0
+        self.res_verdict.setObjectName("pillOk" if found else "pillNeu")
+        self.res_verdict.setText("✓  Wykryto pojazd uprzywilejowany" if found else "–  Nie wykryto pojazdu służb")
+        repolish(self.res_verdict)
+        first = {k: (v[0]["start_s"] if v else None) for k, v in log.alarms.items()}
+        fps = log.outputs.get("pipeline_fps")
         w, h = log.size
-        self.res_meta.setText(f"·  {mmss(log.duration_s)}  ·  {w} × {h}  ·  {when(log.added)}")
+        frames = max(log.total_frames, len(log.frames))
+        for key, val in (("vehicles", str(summ["vehicles"])), ("lights", str(summ[LIGHT_ACTIVE])),
+                         ("alarm_v", "—" if first.get("emergency_vehicle_detected") is None
+                          else mmss(first["emergency_vehicle_detected"])),
+                         ("alarm_l", "—" if first.get("warning_lights_detected") is None
+                          else mmss(first["warning_lights_detected"])),
+                         ("fps", f"{fps:.1f}" if fps else "—"),
+                         ("length", f"{mmss(log.duration_s)}  ·  {frames} klatek"),
+                         ("size", f"{w} × {h}"), ("method", log.method or MODEL_NAME)):
+            self.kv[key].setText(val)
         while self.events_lay.count():
             it = self.events_lay.takeAt(0)
             if it.widget():
@@ -1513,7 +1517,7 @@ class MainWindow(QMainWindow):
             self.events_lay.addWidget(c)
             self.event_cards.append((c, e))
         if not events:
-            self.events_lay.addWidget(label("Nie wykryto pojazdów służb w tym nagraniu.", "body12", wrap=True))
+            self.events_lay.addWidget(label("W tym nagraniu nie wykryto pojazdów służb.", "body12", wrap=True))
         self.events_lay.addStretch(1)
         while self.legend.count():
             it = self.legend.takeAt(0)
@@ -1526,8 +1530,131 @@ class MainWindow(QMainWindow):
             self.legend.addWidget(lg)
         self.timeline_card.setFixedHeight(132 + 20 * len(log.alarms))
         self.timeline.set_data(events, log.duration_s, log.alarms)
+        # JSON: the per-frame output of the pipeline and the report of the whole recording
+        self.frame_json = []
+        jl = log.outputs.get("frames_jsonl")
+        try:
+            if jl and Path(jl).exists():
+                self.frame_json = Path(jl).read_text(encoding="utf-8").splitlines()
+        except OSError:
+            pass
+        self.json_report.setPlainText(json.dumps(log.to_report(), indent=2, ensure_ascii=False))
+        self.json_report_lbl.setText(log.outputs.get("report", ""))
         self.player.load(log)
+        self._fit_report_video()
+        self._show_frame_json(0)
+        self._mark_selected()
         self.go("results")
+
+    def _fit_report_video(self) -> None:
+        """Largest video that still leaves room for the timeline without scrolling."""
+        self.player.max_video_h = max(240, self.stack.height() - 48 - 48 - 16 - self.timeline_card.height())
+        self.player.resizeEvent(QResizeEvent(self.player.size(), self.player.size()))
+
+    def resizeEvent(self, e):  # noqa: N802
+        """Refit the report video to the window and keep the toast at the bottom centre."""
+        super().resizeEvent(e)
+        if hasattr(self, "player"):
+            self._fit_report_video()
+        if hasattr(self, "toast"):
+            self._place_toast()
+
+    # ---------------------------------------------------------- deleting (undo toast instead of a confirm dialog)
+    def _build_toast(self, parent: QWidget) -> None:
+        self.toast = frame("toast")
+        self.toast.setParent(parent)
+        tl = QHBoxLayout(self.toast)
+        tl.setContentsMargins(16, 8, 8, 8)
+        tl.setSpacing(16)
+        self.toast_text = label("", "text13m")
+        tl.addWidget(self.toast_text)
+        undo = QPushButton("Cofnij")
+        undo.setObjectName("secondary")
+        undo.setFixedHeight(32)
+        undo.setCursor(Qt.PointingHandCursor)
+        undo.setToolTip("Przywróć nagranie (Ctrl+Z)")
+        undo.clicked.connect(self._undo_delete)
+        tl.addWidget(undo)
+        self.toast.hide()
+        self.toast_timer = QTimer(self)
+        self.toast_timer.setSingleShot(True)
+        self.toast_timer.timeout.connect(self._commit_delete)
+        self._deleted: tuple[int, AnalysisLog] | None = None
+        a = QAction(self)
+        a.setShortcut(QKeySequence.Undo)
+        a.triggered.connect(self._undo_delete)
+        self.addAction(a)
+
+    def _place_toast(self) -> None:
+        self.toast.adjustSize()
+        cw = self.centralWidget()
+        self.toast.move((cw.width() - self.toast.width()) // 2, cw.height() - self.toast.height() - 24)
+
+    def delete_log(self, log: AnalysisLog) -> None:
+        """Remove an analysis from the list at once; its files are deleted when the undo time is over."""
+        if log.outputs.get("status") == "running" or log not in self.history:
+            return
+        self._commit_delete()   # only one pending deletion
+        idx = self.history.index(log)
+        self.history.pop(idx)
+        self._deleted = (idx, log)
+        if self.log is log and not self.busy:
+            self.log = None
+            self.analyze_stack.setCurrentIndex(0)
+        if self.result_log is log:
+            self.result_log = None
+            self.player.pause()
+            done = [lg for lg in reversed(self.history) if lg.outputs.get("status") == "done"]
+            if done:
+                self.show_results(done[0])
+            else:
+                self.res_center.setCurrentIndex(1)
+                self.res_right.hide()
+                self.right_strip.hide()
+        self._refresh_recent()
+        self.toast_text.setText(f"Usunięto {log.path.name}")
+        self._place_toast()
+        self.toast.show()
+        self.toast.raise_()
+        self.toast_timer.start(6000)
+
+    def _undo_delete(self) -> None:
+        if self._deleted is None:
+            return
+        idx, log = self._deleted
+        self._deleted = None
+        self.toast_timer.stop()
+        self.toast.hide()
+        self.history.insert(min(idx, len(self.history)), log)
+        self._refresh_recent()
+        if log.outputs.get("status") == "done" and self.stack.currentIndex() == 1:
+            self.show_results(log)
+
+    def _commit_delete(self) -> None:
+        if self._deleted is None:
+            return
+        _, log = self._deleted
+        self._deleted = None
+        self.toast_timer.stop()
+        self.toast.hide()
+        delete_outputs(log, self.history)
+
+    def _delete_shown(self) -> None:
+        if self.stack.currentIndex() == 1 and self.result_log is not None:
+            self.delete_log(self.result_log)
+
+    def _show_frame_json(self, idx: int) -> None:
+        tot = len(self.frame_json)
+        if not tot:
+            self.json_frame_lbl.setText("Brak pliku JSONL dla tego nagrania")
+            self.json_frame.setPlainText("")
+            return
+        idx = max(0, min(idx, tot - 1))
+        self.json_frame_lbl.setText(f"Klatka {idx + 1} / {tot}")
+        try:
+            self.json_frame.setPlainText(json.dumps(json.loads(self.frame_json[idx]), indent=2, ensure_ascii=False))
+        except ValueError:
+            self.json_frame.setPlainText(self.frame_json[idx])
 
     def _on_position(self, t: float) -> None:
         self.timeline.set_pos(t)
@@ -1536,86 +1663,78 @@ class MainWindow(QMainWindow):
             if card.property("hi") != hi:
                 card.setProperty("hi", hi)
                 repolish(card)
+        if self.tabs.currentIndex() == 1 and self.result_log is not None:
+            self._show_frame_json(self.player.index)
 
     # ---------------------------------------------------------- navigation, theme, dialogs
     def go(self, page: str) -> None:
-        """Switch screen and update breadcrumb / navigation."""
-        idx = {"upload": 0, "progress": 1, "results": 2}[page]
+        """Switch screen and highlight the navigation item."""
+        idx = {"analyze": 0, "results": 1}[page]
         if page != "results":
             self.player.pause()
+        elif not self.busy:
+            self.aplayer.pause()
         self.stack.setCurrentIndex(idx)
-        self.crumb.setText("Wyniki analizy" if page == "results" else "Nowa analiza")
-        for b, on in ((self.nav_new, page in ("upload", "progress")), (self.nav_reports, page == "results"),
-                      (self.nav_recordings, False)):
+        for b, on in ((self.nav_new, page == "analyze"), (self.nav_reports, page == "results")):
             b.setProperty("active", on)
             repolish(b)
 
-    def set_theme(self, name: str) -> None:
-        """Apply the light or dark palette from the design."""
-        self.theme = name
+    def set_theme(self, mode: str) -> None:
+        """Apply the system theme (``auto``) or a fixed light / dark palette."""
+        self.theme_mode = mode
+        name = system_theme() if mode == "auto" else mode
         T.clear()
         T.update(THEMES[name])
         QApplication.instance().setStyleSheet(qss())
-        for b, n in ((self.btn_light, "light"), (self.btn_dark, "dark")):
-            b.setProperty("selected", n == name)
+        for m, b in self.theme_btns.items():
+            b.setProperty("selected", m == mode)
             repolish(b)
-        if self.result_log is not None and self.stack.currentIndex() == 2:
-            for i in range(self.legend.count()):
-                w = self.legend.itemAt(i).widget()
-                if w is not None:
-                    w.setStyleSheet(f"font-size:10px; color:{type_color(w.property('vtype'))}; background:transparent;")
-        self._set_proc_step(getattr(self, "_proc_active", 1))
+        for i in range(self.legend.count()):
+            w = self.legend.itemAt(i).widget()
+            if w is not None:
+                w.setStyleSheet(f"font-size:10px; color:{type_color(w.property('vtype'))}; background:transparent;")
         self.update()
         for w in self.findChildren(QWidget):
             w.update()
 
-    def _set_system(self, state: str) -> None:
-        text, role = {"ready": ("System gotowy", "ok11"), "loading": ("Ładowanie modeli…", "num"),
-                      "running": ("Analiza w toku", "num"), "error": ("Błąd analizy", "ok11")}[state]
-        self.sys_text.setText(text)
-        self.sys_dot.setObjectName(role)
-        self.sys_dot.setStyleSheet(f"color:{T['warn_fg']};" if state == "error" else "")
-        repolish(self.sys_dot)
-
-    def _show_recordings(self) -> None:
-        if self.busy:
-            self.go("progress")
-            return
-        self.go("upload")
-        sa: QScrollArea = self.page_upload
-        QTimer.singleShot(0, lambda: sa.ensureWidgetVisible(self.recent))
-        self.nav_new.setProperty("active", False)
-        repolish(self.nav_new)
-        self.nav_recordings.setProperty("active", True)
-        repolish(self.nav_recordings)
-
     def _show_last_report(self) -> None:
-        done = [lg for lg in self.history if lg.outputs.get("status") == "done"]
+        done = [lg for lg in reversed(self.history) if lg.outputs.get("status") == "done"]
         if self.result_log is not None:
-            self.go("results")
+            self.show_results(self.result_log)
         elif done:
-            self.show_results(done[-1])
+            self.show_results(done[0])
         else:
-            QMessageBox.information(self, "Raporty", "Brak raportów. Dodaj nagranie, aby rozpocząć analizę.")
-
-    def _help(self) -> None:
-        QMessageBox.information(
-            self, "Centrum pomocy",
-            "1. Dodaj film (przeciągnij go do okna lub kliknij „Wybierz plik”, Ctrl+O).\n"
-            "2. Analiza: wykrywamy pojazdy, rozpoznajemy typ i oceniamy miganie świateł (Esc przerywa).\n"
-            "3. Wyniki: odtwarzacz z ramkami pojazdów i świateł, oś czasu i lista wykryć. Kliknij wykrycie lub "
-            "oś czasu, aby przejść do danego momentu; Spacja wstrzymuje odtwarzanie.\n\n"
-            f"Metoda: {MODEL_NAME}. Wyniki zapisujemy w output/app (wideo z adnotacjami, JSONL, "
-            "raport JSON).")
+            self.res_center.setCurrentIndex(1)  # actionable empty state
+            self.res_right.hide()
+            self.right_strip.hide()
+            self.go("results")
 
     def _settings(self) -> None:
         d = SettingsDialog(self, self.opts, self.devs)
         if d.exec():
             self.opts.update(d.values())
 
+    def _active_player(self):
+        if self.stack.currentIndex() == 0 and self.analyze_stack.currentIndex() == 1:
+            return self.aplayer
+        if self.stack.currentIndex() == 1 and self.result_log is not None:
+            return self.player
+        return None
+
+    def _full_active(self) -> None:
+        p = self._active_player()
+        if p is not None:
+            p._fullscreen()
+
     def _space(self) -> None:
-        if self.stack.currentIndex() == 2:
-            self.player.toggle()
+        p = self._active_player()
+        if p is not None:
+            p.toggle()
+
+    def _seek_by(self, dt: float) -> None:
+        p = self._active_player()
+        if p is not None and p.log is not None:
+            p.seek_frame(int(p.index + dt * p.log.fps))
 
     # ---------------------------------------------------------- analysis lifecycle
     def open_dialog(self) -> None:
@@ -1639,17 +1758,18 @@ class MainWindow(QMainWindow):
                 break
 
     def start(self, path: str) -> None:
-        """Start analysing a video (cancels a running analysis first)."""
+        """Start analysing a video live on the first screen (cancels a running analysis first)."""
         p = Path(path)
         if p.suffix.lower() not in VIDEO_EXT or not p.exists():
             QMessageBox.warning(self, "Nieobsługiwany plik", f"To nie jest plik wideo: {p.name}")
             return
         if self.busy:
-            self.worker.stop_flag = True
             self._pending = str(p)
+            self.cancel()
             return
         self._pending = None
         self.worker.stop_flag = False
+        self.worker.pause_flag = False
         self.log = AnalysisLog(p, MODEL_NAME)
         self.log.outputs["status"] = "running"
         self.history.append(self.log)
@@ -1660,73 +1780,74 @@ class MainWindow(QMainWindow):
         self.log.size = (int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
         cap.release()
         self.log.fps, self.log.total_frames = fps, n
-        self.prog_file.setText(p.name)
         w, h = self.log.size
-        self.prog_meta.setText(f"{human_size(p)}  ·  {mmss(n / fps if fps else 0)}  ·  {w} × {h}")
-        self.ring.set_value(0)
-        self.prog_bar.set_value(0)
-        self.prog_remain.setText("Przygotowanie…")
-        self.prog_time.setText(f"00:00 z {mmss(n / fps if fps else 0)} nagrania")
-        self.prog_frames.setText(f"0 / {n:,} klatek".replace(",", " "))
-        self._proc_active = 2
-        self._set_proc_step(2, {1: f"{human_size(p)} · plik wczytany", 2: "Ładowanie modeli OpenVINO…",
-                                3: "Dwie niezależne oceny w toku", 4: "Pojazdy, światła i momenty wykryć"})
+        elide_middle(p.name, self.an_file, 420)
+        self.an_meta.setText(f"{mmss(n / fps if fps else 0)}  ·  {w} × {h}  ·  {human_size(p)}")
+        self.an_status.setText("●  Analiza na żywo")
+        self.an_info.setText("Przygotowanie…" if self.models_ready else "Przygotowywanie modeli…")
+        self.btn_report.setEnabled(False)
+        self.analyze_stack.setCurrentIndex(1)
+        self.aplayer.start_live(self.log)
         self.busy = True
-        self.go("progress")
-        self._t0 = time.perf_counter()
+        self.go("analyze")
         self.start_job.emit(str(p), dict(self.opts))
+
+    def reset(self) -> None:
+        """Stop the current analysis (if any) and show the upload field again."""
+        self._pending = None
+        if self.busy:
+            self.cancel()   # on_finished shows the upload field
+            return
+        self.aplayer.pause()
+        self.analyze_stack.setCurrentIndex(0)
 
     def cancel(self) -> None:
         """Cancel the running analysis."""
         if self.busy:
             self.worker.stop_flag = True
+            self.worker.pause_flag = False
+
+    def _on_live_paused(self, paused: bool) -> None:
+        """Pause or resume the running analysis from the live player."""
+        if self.busy:
+            self.worker.pause_flag = paused
+            self.an_status.setText("Ⅱ  Wstrzymano" if paused else "●  Analiza na żywo")
 
     def on_status(self, status: str, msg: str) -> None:
         """Worker status: model loading or processing."""
-        if status == "loading":
-            self._set_system("loading")
-            self.prog_status.setText("●  Ładowanie modeli")
-        elif status == "running":
-            self._set_system("running")
-            self.prog_status.setText("●  Przetwarzanie nagrania")
-            dev = msg.split()[0].split(":")[1] if msg.startswith("YOLO:") else self.opts["det_device"]
-            self._proc_active = 3
-            self._set_proc_step(3, {2: f"Modele gotowe · {dev}"})
+        if status == "ready":
+            self.models_ready = True
+            self.load_note.hide()
 
     def on_state(self, st: dict) -> None:
         """Per-frame state from the worker."""
+        img = st.pop("_frame", None)
         if self.log is None:
             return
         self.log.add(st)
+        i = st["frame_index"]
+        if img is not None:
+            self.aplayer.push_live(img, i)
         tot = st["total_frames"] or self.log.total_frames or 1
-        done = st["frame_index"] + 1
-        frac = min(1.0, done / tot)
-        if done % 3 and done < tot:   # the progress view does not need every frame
+        if (i + 1) % 3 and i + 1 < tot:   # the text does not need every frame
             return
-        self.ring.set_value(frac)
-        self.prog_bar.set_value(frac)
-        fps = max(st["fps_avg"], 1e-3)
-        self.prog_remain.setText(f"Pozostało około {max(0, (tot - done) / fps):.0f} s  ·  {st['fps_avg']:.0f} FPS")
-        self.prog_time.setText(f"{mmss(st['t_s'])} z {mmss(tot / (st['src_fps'] or 30))} nagrania")
-        self.prog_frames.setText(f"{done:,} / {tot:,} klatek".replace(",", " "))
+        left = max(0.0, (tot - i - 1) / max(st["src_fps"] or 30.0, 1e-3))
+        self.an_info.setText(f"{st['fps_avg']:5.1f} FPS  ·  klatka {i + 1} / {tot}  ·  pozostało {left:.0f} s")
 
     def on_finished(self, stats: dict) -> None:
-        """Analysis finished or was cancelled."""
+        """Analysis finished or was cancelled; the live view stays on screen."""
         self.busy = False
+        self.worker.pause_flag = False
         log = self.log
-        self._set_system("ready")
+        self.aplayer.end_live()
         if stats.get("interrupted"):
             log.outputs["status"] = "cancelled"
             self._refresh_recent()
             if self._pending:
                 self.start(self._pending)
             else:
-                self.go("upload")
+                self.analyze_stack.setCurrentIndex(0)
             return
-        self._proc_active = 4
-        self._set_proc_step(4)
-        self.ring.set_value(1.0)
-        self.prog_bar.set_value(1.0)
         events = log.events()
         log.outputs.update({"status": "done", "events": len(events), "annotated_video": stats.get("video"),
                             "frames_jsonl": stats.get("json"), "pipeline_fps": round(stats.get("fps", 0.0), 1)})
@@ -1737,33 +1858,30 @@ class MainWindow(QMainWindow):
             log.outputs["report"] = str(report)
         except OSError:
             pass
-        self._set_proc_step(5)
+        save_history(log)
+        self.an_status.setText("✓  Zakończono")
+        self.an_info.setText(f"{stats.get('fps', 0.0):5.1f} FPS średnio  ·  {len(events)} {self._plural(len(events))}")
+        self.btn_report.setEnabled(True)
         self._refresh_recent()
-        self.show_results(log)
 
     def on_failed(self, msg: str) -> None:
         """Analysis failed."""
         self.busy = False
+        self.worker.pause_flag = False
         if self.log is not None:
             self.log.outputs["status"] = "error"
-        self._set_system("error")
+        self.aplayer.end_live()
         self._refresh_recent()
-        self.go("upload")
+        self.analyze_stack.setCurrentIndex(0)
         QMessageBox.critical(self, "Błąd analizy", msg)
-
-    def save_report(self) -> None:
-        """Save the JSON report of the displayed analysis."""
-        if self.result_log is None:
-            return
-        default = ROOT / "output" / "app" / f"{self.result_log.path.stem}_report.json"
-        f, _ = QFileDialog.getSaveFileName(self, "Zapisz raport", str(default), "JSON (*.json)")
-        if f:
-            Path(f).write_text(json.dumps(self.result_log.to_report(), indent=1, ensure_ascii=False))
 
     def closeEvent(self, e):  # noqa: N802
         """Stop the worker before closing."""
+        self._commit_delete()
         self.worker.stop_flag = True
+        self.worker.pause_flag = False
         self.player.pause()
+        self.aplayer.pause()
         self.thread.quit()
         self.thread.wait(3000)
         super().closeEvent(e)
@@ -1775,7 +1893,7 @@ def main() -> int:
     parser.add_argument("video", nargs="?", help="nagranie do analizy")
     args = parser.parse_args()
     app = QApplication([sys.argv[0]])
-    app.setApplicationName("RESCUE LENS")
+    app.setApplicationName("LAmpki")
     font = QFont("Inter")
     font.setPixelSize(13)
     app.setFont(font)
