@@ -41,13 +41,15 @@ import numpy as np
 import torch
 
 from ev_pipeline.edge import WINDOW
-from ev_pipeline.flash import FlashAnalyzer
+from ev_pipeline.flash import NUM_EXTENDED_FLASH_FEATURES, NUM_FLASH_FEATURES, FlashAnalyzer
+from ev_pipeline.flicker import NUM_GRID_FEATURES, flicker_grid
 from ev_pipeline.labels import CIVILIAN, IGNORE, VIDEO_CLASS_MAP, WARNING_VIDEO_CLASSES
 from ev_pipeline.models.student import StudentNet
 from training.common import preprocess_batch
 from training.prepare_crops import expand_crop
 
 TARGET_FPS = 15.0
+EMBED_DIM_STUDENT = 128
 SOURCE_IDS = {"matched": 0, "unmatched": 1, "intersection": 2, "still": 3, "carla": 4}
 CARLA_TYPES = {"policja": 0, "straz_pozarna": 1, "karetki": 2}
 CARLA_MIN_LAMP_FRAC = 0.3    # share of window frames with visible (glowing) lamp units for a light-on label
@@ -130,6 +132,8 @@ def extract(args: argparse.Namespace) -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     fx = FeatureExtractor(load_student(args.student, device), device, extended_flash=args.extended_flash)
     args.features.mkdir(parents=True, exist_ok=True)
+    if args.flicker_grid:
+        print(f"flicker grid on: +{NUM_GRID_FEATURES} dims per frame", flush=True)
     for track_file in sorted(args.tracks.glob("*.json")):
         target = args.features / f"{track_file.stem}.npz"
         if target.exists():
@@ -137,11 +141,13 @@ def extract(args: argparse.Namespace) -> None:
         meta = json.loads(track_file.read_text())
         step = max(1, round(meta["fps"] / TARGET_FPS))
         cap = cv2.VideoCapture(str(args.data / meta["mp4"]))
-        ids, frames, boxes, crops = [], [], [], []
+        ids, frames, boxes, crops, grids = [], [], [], [], []
+        prev = None
         for entry in meta["frames"]:
             ok, frame = cap.read()
             if not ok:
                 break
+            last, prev = prev, frame
             if entry["f"] % step or not entry["objs"]:
                 continue
             h, w = frame.shape[:2]
@@ -157,8 +163,13 @@ def extract(args: argparse.Namespace) -> None:
                 frames.append(entry["f"])
                 boxes.append(obj["box"])
                 crops.append(crop)
+                if args.flicker_grid:
+                    grids.append(flicker_grid(frame, last, (x1 * w, y1 * h, x2 * w, y2 * h)))
         cap.release()
         feats = fx(crops, track_ids=ids)
+        if args.flicker_grid:
+            g = np.stack(grids) if grids else np.zeros((0, NUM_GRID_FEATURES), np.float32)
+            feats = np.concatenate([feats, g], axis=1)
         np.savez_compressed(
             target,
             ids=np.array(ids, np.int32),
@@ -430,8 +441,10 @@ def assemble(args: argparse.Namespace) -> None:
     if args.carla_features:
         add_carla(args, add)
     if args.stills:
-        use_ext = args.extended_flash or (feat_dim == 140)
-        add_stills(args, add, extended_flash=use_ext)
+        flash_part = (feat_dim or 0) - EMBED_DIM_STUDENT
+        use_grid = args.flicker_grid or flash_part in (NUM_FLASH_FEATURES + NUM_GRID_FEATURES, NUM_EXTENDED_FLASH_FEATURES + NUM_GRID_FEATURES)
+        use_ext = args.extended_flash or (flash_part - (NUM_GRID_FEATURES if use_grid else 0)) == NUM_EXTENDED_FLASH_FEATURES
+        add_stills(args, add, extended_flash=use_ext, grid=use_grid)
     args.out.mkdir(parents=True, exist_ok=True)
     for split, d in out.items():
         arrays = {k: np.stack(v) if k in ("x", "m") else np.array(v) for k, v in d.items()}
@@ -449,8 +462,12 @@ def assemble(args: argparse.Namespace) -> None:
         )
 
 
-def add_stills(args: argparse.Namespace, add, extended_flash: bool = False) -> None:
-    """Create pseudo-sequences from still crops with per-frame jitter."""
+def add_stills(args: argparse.Namespace, add, extended_flash: bool = False, grid: bool = False) -> None:
+    """Create pseudo-sequences from still crops with per-frame jitter.
+
+    With ``grid`` the flicker grid is measured on the whole jittered crop, with
+    the frame itself as "previous frame" (a still has no intra-frame change).
+    """
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     fx = FeatureExtractor(load_student(args.student, device), device, extended_flash=extended_flash)
     rng = random.Random(1)
@@ -465,6 +482,9 @@ def add_stills(args: argparse.Namespace, add, extended_flash: bool = False) -> N
         img = cv2.imread(str(args.crops / row["path"]))
         frames = [_jitter(img, rng) for _ in range(args.window)]
         x = fx(frames, track_ids=[0] * args.window)
+        if grid:
+            g = np.stack([flicker_grid(f, None, (0, 0, f.shape[1], f.shape[0])) for f in frames])
+            x = np.concatenate([x, g], axis=1)
         label = int(row["label"])
         light = 0 if label == CIVILIAN or args.still_light_neg else IGNORE
         add(row["split"], x, np.ones(args.window, np.float32), label, light, 0.5, "still", row["path"])
@@ -500,6 +520,8 @@ def main() -> None:
     parser.add_argument("--window", type=int, default=WINDOW, help="samples per window (at about 15 FPS)")
     parser.add_argument("--still-light-neg", action="store_true", help="label emergency stills as lights not flashing")
     parser.add_argument("--extended-flash", action="store_true", help="extract 12-D flash features (blown halo + L/R halves)")
+    parser.add_argument("--flicker-grid", action="store_true",
+                        help="append the threshold-free 2x8 flicker grid of the frame and the previous frame (+96 dims)")
     parser.add_argument("--include-warning-lights", action="store_true", help="treat amber warning lights as positive")
     parser.add_argument("--carla-root", type=Path, help="CARLA dataset root (per-frame ground truth)")
     parser.add_argument("--carla-tracks", type=Path, help="track files of training/extract_tracks.py --carla")
