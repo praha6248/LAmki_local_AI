@@ -20,8 +20,8 @@ from datetime import datetime
 from pathlib import Path
 
 # Qt must be imported BEFORE cv2 (opencv-python sets its own Qt plugin path)
-from PySide6.QtCore import QByteArray, QEasingCurve, QObject, QPoint, QPointF, QRectF, QVariantAnimation, QSize, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import (QAction, QActionGroup, QColor, QFont, QFontDatabase, QFontMetrics, QIcon, QImage,
+from PySide6.QtCore import QByteArray, QEasingCurve, QUrl, QObject, QPoint, QPointF, QRectF, QVariantAnimation, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import (QAction, QActionGroup, QColor, QDesktopServices, QFont, QFontDatabase, QFontMetrics, QIcon, QImage,
                            QSyntaxHighlighter, QTextCharFormat,
                            QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient,
                            QResizeEvent)
@@ -126,8 +126,9 @@ QFrame#panelL {{ background:{t['glass']}; border:0; border-right:1px solid {t['l
 QFrame#panelR {{ background:{t['glass']}; border:0; border-left:1px solid {t['line']}; }}
 QWidget#panelInner {{ background:transparent; }}
 QFrame#vline {{ background:{t['line']}; border:0; }}
-QPushButton#roundDel {{ background:rgba(5,10,22,0.72); border:0; border-radius:12px; }}
+QPushButton#roundDel {{ background:{rgba(t['red'], 0.85)}; border:0; border-radius:16px; }}
 QPushButton#roundDel:hover {{ background:{t['red']}; }}
+QPushButton#roundDel:pressed {{ background:{rgba(t['red'], 0.65)}; }}
 QPushButton#panelBtn {{ background:transparent; border:0; border-radius:10px; }}
 QPushButton#panelBtn:hover {{ background:{t['hover']}; }}
 QFrame#card, QFrame#table {{ background:{t['glass']}; border:1px solid {t['line']}; border-radius:20px; }}
@@ -660,9 +661,12 @@ class Timeline(QWidget):
         p.setFont(f)
         fm = QFontMetrics(f)
         n = max(1, min(5, int(w // (fm.horizontalAdvance("00:00") + 24))))  # ticks never overlap
+        short = self.duration < 5
+        if short:
+            n = max(1, min(n, int(self.duration / 0.5)))
         for i in range(n + 1):
             t = self.duration * i / n
-            s = mmss(t)
+            s = f"{t:.1f} s".replace(".", ",") if short else mmss(t)
             tw = fm.horizontalAdvance(s)
             tx = left + min(max(0, w * i / n - tw / 2), w - tw)
             p.drawText(QPointF(tx, top + 53), s)
@@ -1266,9 +1270,9 @@ class ListRow(Clickable):
         self.rm: QPushButton | None = None
 
     def sync_rm(self, hover: bool = False) -> None:
-        """Show the delete button while hovered or selected."""
+        """The delete button stays visible; hover only lifts its contrast (style sheet)."""
         if self.rm is not None:
-            self.rm.setVisible(hover or bool(self.property("sel")))
+            self.rm.setVisible(True)
 
     def enterEvent(self, e):  # noqa: N802
         """Hover: show the delete button."""
@@ -1502,7 +1506,7 @@ class MainWindow(QMainWindow):
     def __init__(self):
         """Build the window and start the worker thread."""
         super().__init__()
-        self.setWindowTitle("LAmpki — detekcja pojazdów uprzywilejowanych")
+        self.setWindowTitle("aLArmki")
         self.setAcceptDrops(True)
         self.resize(1440, 900)
         self.devs = list(core().available_devices)
@@ -1755,21 +1759,6 @@ class MainWindow(QMainWindow):
         th.setSpacing(16)
         th.addWidget(label("Oś czasu", "h8"))
         th.addStretch(1)
-        for color, text, tip in (("accent", "Alarm: pojazd", "Pojazd uprzywilejowany (emergency_vehicle_detected)"),
-                                 ("amber", "Alarm: światła", "Światła ostrzegawcze (warning_lights_detected)"),
-                                 ("ok", "Śledzone pojazdy", "Jeden pasek na każdy śledzony pojazd służb")):
-            dot = QLabel()
-            dot.setFixedSize(8, 8)
-            dot.token = color
-            dot.setStyleSheet(f"background:{T[color]}; border-radius:4px;")
-            item = QHBoxLayout()
-            item.setSpacing(6)
-            item.addWidget(dot)
-            lg = label(text, "legend")
-            lg.setToolTip(tip)
-            item.addWidget(lg)
-            th.addLayout(item)
-            self.legend_dots = getattr(self, "legend_dots", []) + [dot]
         tv.addLayout(th)
         self.timeline = Timeline()
         self.timeline.seek.connect(lambda t: self.player.seek_time(t))
@@ -1823,7 +1812,31 @@ class MainWindow(QMainWindow):
         bc.addWidget(self.res_verdict)
         bc.addWidget(self.res_verdict_sub)
         bl.addLayout(bc, 1)
-        pv.addWidget(self.res_banner)
+        self.res_banner.hide()   # the indicators below already say it
+        fj = QWidget()
+        fv = QVBoxLayout(fj)
+        fv.setContentsMargins(0, 0, 0, 0)
+        fv.setSpacing(8)
+        jh = QHBoxLayout()
+        self.json_frame_lbl = tabular(label("Klatka —", "kvVal"))
+        self.json_frame_lbl.setMinimumWidth(170)
+        jh.addWidget(self.json_frame_lbl)
+        jh.addStretch(1)
+        self.json_frame_time = tabular(label("", "small"))
+        jh.addWidget(self.json_frame_time)
+        fv.addLayout(jh)
+        self.json_frame = QPlainTextEdit()
+        self.json_frame.setReadOnly(True)
+        self.json_frame.setLineWrapMode(QPlainTextEdit.WidgetWidth)
+        self.json_frame.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.json_frame.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.json_frame.setStyleSheet("font-size:11px;")
+        self.json_frame.setFixedHeight(110)
+        self.json_frame.setToolTip("Wyjście pipeline'u dla bieżącej klatki, w formacie z treści zadania")
+        self.json_hl = JsonHighlighter(self.json_frame.document())
+        fv.addWidget(self.json_frame)
+        self.json_section = self._section("JSON klatki", fj)
+        pv.addWidget(self.json_section)
         self.kv = {}
         tiles = QWidget()
         tg = QGridLayout(tiles)
@@ -1850,27 +1863,6 @@ class MainWindow(QMainWindow):
             tg.addWidget(t, i // 2, i % 2)
         pv.addWidget(self._section("Wskaźniki", tiles))
 
-        fj = QWidget()
-        fv = QVBoxLayout(fj)
-        fv.setContentsMargins(0, 0, 0, 0)
-        fv.setSpacing(8)
-        jh = QHBoxLayout()
-        self.json_frame_lbl = tabular(label("Klatka —", "kvVal"))
-        self.json_frame_lbl.setMinimumWidth(170)
-        jh.addWidget(self.json_frame_lbl)
-        jh.addStretch(1)
-        self.json_frame_time = tabular(label("", "small"))
-        jh.addWidget(self.json_frame_time)
-        fv.addLayout(jh)
-        self.json_frame = QPlainTextEdit()
-        self.json_frame.setReadOnly(True)
-        self.json_frame.setLineWrapMode(QPlainTextEdit.NoWrap)
-        self.json_frame.setFixedHeight(196)
-        self.json_frame.setToolTip("Wyjście pipeline'u dla bieżącej klatki, w formacie z treści zadania")
-        self.json_hl = JsonHighlighter(self.json_frame.document())
-        fv.addWidget(self.json_frame)
-        self.json_section = self._section("JSON klatki", fj)
-        pv.addWidget(self.json_section)
 
         self.events_box = QWidget()
         self.events_lay = QVBoxLayout(self.events_box)
@@ -1899,6 +1891,37 @@ class MainWindow(QMainWindow):
             kl.addLayout(r)
             self.kv[key] = val
         pv.addWidget(self._section("Nagranie", body))
+
+        files = QWidget()
+        fl = QVBoxLayout(files)
+        fl.setContentsMargins(0, 0, 0, 0)
+        fl.setSpacing(0)
+        self.out_rows = {}
+        for i, (key, text, tip) in enumerate((("annotated_video", "Wideo z adnotacjami", "Wideo z ramkami i FPS"),
+                                              ("frames_jsonl", "JSON klatek (JSONL)", "Jedna linia JSON na klatkę"),
+                                              ("report", "Raport nagrania", "Podsumowanie całego nagrania"))):
+            if i:
+                fl.addWidget(hline())
+            r = QHBoxLayout()
+            r.setContentsMargins(0, 8, 0, 8)
+            k = label(text, "kvKey")
+            k.setToolTip(tip)
+            r.addWidget(k)
+            r.addStretch(1)
+            val = label("—", "kvVal")
+            val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            r.addWidget(val)
+            fl.addLayout(r)
+            self.out_rows[key] = val
+        fl.addSpacing(8)
+        self.btn_folder = QPushButton("Pokaż w folderze")
+        self.btn_folder.setObjectName("secondary")
+        self.btn_folder.setFixedHeight(36)
+        self.btn_folder.setCursor(Qt.PointingHandCursor)
+        self.btn_folder.setToolTip(str(ROOT / "output" / "app"))
+        self.btn_folder.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(ROOT / "output" / "app"))))
+        fl.addWidget(self.btn_folder)
+        pv.addWidget(self._section("Pliki wyjściowe", files))
         pv.addStretch(1)
         ps = QScrollArea()
         ps.setWidgetResizable(True)
@@ -1955,7 +1978,7 @@ class MainWindow(QMainWindow):
         for log in rows:
             r = ListRow()
             r.setObjectName("listRow")
-            r.setFixedHeight(80)
+            r.setFixedHeight(78)
             done = log.outputs.get("status") == "done"
             r.setCursor(Qt.PointingHandCursor if done else Qt.ArrowCursor)
             r.clicked.connect(lambda lg=log: self.show_results(lg) if lg.outputs.get("status") == "done" else None)
@@ -1971,33 +1994,29 @@ class MainWindow(QMainWindow):
             h.addWidget(thumb, 0, Qt.AlignVCenter)
             col = QVBoxLayout()
             col.setSpacing(3)
+            col.addStretch(1)
             name = label("", "text13m")
-            elide_middle(log.path.name, name, 120)
+            elide_middle(log.path.name, name, 104)
             col.addWidget(name)
             meta = tabular(label(when(log.added), "small"))
             meta.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)  # row never wider than the list
             col.addWidget(meta)
             st = log.outputs.get("status", "running")
-            n = log.outputs.get("events") or 0
-            text, role, tip = {
-                "done": (f"{n} {plural(n)}" if n else "Brak wykryć", "pillOk" if n else "pillNeu",
-                         f"Zakończona · {n} {self._plural(n)}"),
-                "cancelled": ("Przerwana", "pillNeu", "Analiza przerwana"),
-                "error": ("Błąd", "pillWarn", "Błąd analizy"),
-            }.get(st, ("W toku", "pillSoft", "Analiza w toku"))
-            pill = label(text, role)
-            pill.setToolTip(tip)
-            col.addWidget(pill, 0, Qt.AlignLeft)
+            if st != "done":   # only unfinished analyses carry a status chip
+                text, role = {"cancelled": ("Przerwana", "pillNeu"), "error": ("Błąd", "pillWarn")}.get(
+                    st, ("W toku", "pillSoft"))
+                col.addWidget(label(text, role), 0, Qt.AlignLeft)
             h.addLayout(col, 1)
+            col.addStretch(1)
             if st != "running":
-                rm = QPushButton(thumb)
+                rm = QPushButton()
                 rm.setObjectName("roundDel")
-                rm.setFixedSize(24, 24)
-                rm.move(112 - 24 - 5, 5)
-                set_icon(rm, "x", "#FFFFFF", 12)
+                rm.setFixedSize(32, 32)
+                set_icon(rm, "x", "#FFFFFF", 16)
                 rm.setCursor(Qt.PointingHandCursor)
                 rm.setToolTip("Usuń z listy (Delete)")
                 rm.clicked.connect(lambda _=False, lg=log: self.delete_log(lg))
+                h.addWidget(rm, 0, Qt.AlignVCenter)
                 r.rm = rm
                 r.sync_rm()
             self.rec_lay.addWidget(r)
@@ -2086,8 +2105,8 @@ class MainWindow(QMainWindow):
         repolish(self.res_dot)
         self.res_verdict.setText("Wykryto aktywny pojazd uprzywilejowany" if found
                                  else "Brak aktywnego pojazdu uprzywilejowanego")
-        self.res_verdict_sub.setText(f"emergency_active: true w {n_active} klatkach · {len(events)} {plural(len(events))}"
-                                     if self.frame_json else f"{len(events)} {plural(len(events))}")
+        self.res_verdict_sub.setText(f"emergency_active: true w {n_active} z {frames} klatek" if self.frame_json
+                                     else "Brak pliku JSONL z wynikami klatek")
         fps = log.outputs.get("pipeline_fps")
         ttal = None
         if first_ms is not None and events:
@@ -2104,6 +2123,11 @@ class MainWindow(QMainWindow):
                 ("length", f"{mmss(log.duration_s)} · {frames}"), ("size", f"{w} × {h}"),
                 ("device", log.outputs.get("devices", "—")), ("method", (log.method or MODEL_NAME).replace("A: ", ""))):
             self.kv[key].setText(val)
+        for key, w in self.out_rows.items():
+            path = log.outputs.get(key)
+            ok = bool(path) and Path(path).exists()
+            elide_middle(Path(path).name if ok else "brak", w, 170)
+            w.setToolTip(str(path) if ok else "Plik nie został zapisany")
         while self.events_lay.count():
             it = self.events_lay.takeAt(0)
             if it.widget():
@@ -2115,7 +2139,7 @@ class MainWindow(QMainWindow):
             self.event_cards.append((c, e))
         if not events:
             self.events_lay.addWidget(label("W tym nagraniu nie wykryto pojazdów służb.", "body12", wrap=True))
-        self.events_section.title_label.setText(f"WYKRYCIA ({len(events)})")
+        self.events_section.title_label.setText("WYKRYTE POJAZDY")
         self.timeline_card.setFixedHeight(130 + 20 * len(log.alarms))
         self.timeline.set_data(events, log.duration_s, log.alarms)
         self.player.load(log)
@@ -2242,7 +2266,11 @@ class MainWindow(QMainWindow):
         try:
             ts = json.loads(self.frame_json[idx]).get("timestamp_ms")
             self.json_frame_time.setText("" if ts is None else mmss_cs(ts / 1000))
-            self.json_frame.setPlainText(challenge_json(self.frame_json[idx]))
+            text = challenge_json(self.frame_json[idx])
+            self.json_frame.setPlainText(text)
+            lines = self.json_frame.document().documentLayout().documentSize().height()   # incl. wrapped lines
+            self.json_frame.setFixedHeight(int(min(320, max(96, lines * QFontMetrics(self.json_frame.font())
+                                                            .lineSpacing() + 30))))
         except ValueError:
             self.json_frame_time.setText("")
             self.json_frame.setPlainText(self.frame_json[idx])
@@ -2279,13 +2307,11 @@ class MainWindow(QMainWindow):
         T.update(THEMES[name])
         QApplication.instance().setStyleSheet(qss())
         self.backdrop.invalidate()
-        self.brand.setText(f"<span style='color:{T['acc2']}'>LA</span>mpki")
+        self.brand.setText(f"a<span style='color:{T['acc2']}'>LA</span>rmki")
         self._nav_icons()
         self.json_hl.rehighlight()
         self.left_panel.refresh()
         self.res_right.refresh()
-        for d in self.legend_dots:
-            d.setStyleSheet(f"background:{T[d.token]}; border-radius:4px;")
         self._refresh_recent()
         for m, b in self.theme_btns.items():
             b.setProperty("selected", m == mode)
@@ -2456,7 +2482,7 @@ class MainWindow(QMainWindow):
             pass
         save_history(log)
         self.an_info.set([("Średni FPS", f"{stats.get('fps', 0.0):.1f}"), ("Klatki", str(stats.get("frames", "—"))),
-                          ("Wykrycia", str(len(events)))])
+                          ("Klatki z alarmem", str(stats.get("alert_frames", "—")))])
         self.btn_report.setEnabled(True)
         self._refresh_recent()
 
@@ -2485,11 +2511,11 @@ class MainWindow(QMainWindow):
 
 def main() -> int:
     """Start the desktop app."""
-    parser = argparse.ArgumentParser(description="Uruchom LAmpki z modelem tcn_lab.")
+    parser = argparse.ArgumentParser(description="Uruchom aLArmki z modelem tcn_lab.")
     parser.add_argument("video", nargs="?", help="nagranie do analizy")
     args = parser.parse_args()
     app = QApplication([sys.argv[0]])
-    app.setApplicationName("LAmpki")
+    app.setApplicationName("aLArmki")
     for ttf in sorted(FONTS_DIR.glob("*.ttf")):  # bundled Inter and JetBrains Mono (SIL OFL)
         QFontDatabase.addApplicationFont(str(ttf))
     font = QFont("Inter")
