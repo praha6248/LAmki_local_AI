@@ -1,0 +1,6 @@
+{
+ "dataset": "lampa/roboflow (test split)",
+ "map50": 0.955194947108873,
+ "map50_95": 0.6765827398535209,
+ "video_full_frame_hit_rate_valid_active": 0.15384615384615385
+}

@@ -11,14 +11,18 @@ data/*
 output/*
 !output/.gitkeep
 
-# Trained weights and exported OpenVINO models (large binaries)
-models/*
-!models/.gitkeep
-!models/cascade_model.json
+# Trained weights are versioned; only caches, calibration data, training
+# runs and files above the GitHub 100 MB limit stay local.
+models/cache/
+models/_calib/
+models/runs/
+models/clip_vision_ov/model.bin
 reports/*.mp4
 runs/
 test_videos/*
 !test_videos/.gitkeep
 *.pt
+!models/**/*.pt
+models/student_last.pt
 *.mp4
 *.errors.txt

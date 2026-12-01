@@ -67,7 +67,9 @@ class YoloDetector:
         self.compiled, self.device = compile_with_fallback(model_path, devices)
         self.request = self.compiled.create_infer_request()
         self.imgsz, self.conf, self.iou = imgsz, conf, iou
-        self.classes = np.array(classes)
+        n_classes = int(self.compiled.output(0).get_partial_shape()[1].get_length()) - 4
+        # A fine-tuned single-class ("vehicle") detector has one score row: keep it.
+        self.classes = np.array((0,) if n_classes == 1 else classes)
 
     def _preprocess(self, frame: np.ndarray) -> tuple[np.ndarray, float, int, int]:
         """Letterbox the frame to ``imgsz`` and return the NCHW tensor and the transform."""
