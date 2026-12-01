@@ -148,7 +148,7 @@ def search(args: argparse.Namespace) -> None:
         e = json.loads(line)
         if e["podzial"] == args.split:
             annotations[e["id"]].append(e)
-    grid = itertools.product(np.round(np.arange(0.3, 0.96, 0.05), 2), (1, 2, 3, 4), (3, 5, 8, 12), (1, 2, 4, 6))
+    grid = itertools.product(np.round(np.arange(args.min_threshold, 0.96, 0.05), 2), (1, 2, 3, 4), (3, 5, 8, 12), (1, 2, 4, 6))
     rows = []
     for params in grid:
         m = metrics(recs, tuple(params), annotations)
@@ -175,6 +175,8 @@ def main() -> None:
     parser.add_argument("--max-frames", type=int, default=600)
     parser.add_argument("--max-clips", type=int, default=0)
     parser.add_argument("--fa-weight", type=float, default=0.5)
+    parser.add_argument("--min-threshold", type=float, default=0.3,
+                        help="lowest decision threshold of the grid (tcn2d scores are lower; keep it above its frozen-window score)")
     parser.add_argument("--out", type=Path, required=True, help="pickle with the recorded scores")
     parser.add_argument("--result", type=Path, default=Path("reports/decision_tuning.json"))
     args = parser.parse_args()
