@@ -24,19 +24,20 @@ METHODS = ("K: rules (evd)", "A: CNN + TCN", "A: CNN + GRU", "B: photometric cas
 
 def build_method(method: str, models_dir: Path, det_device: str, app_device: str, detect_every: int):
     """Create the detector behind a GUI method name."""
-    from .variants import EdgeConfig, build_detector
+    from .variants import build_detector, tuned_config
 
     if method.startswith("K"):
         from .evd_adapter import EvdDetector
 
         return EvdDetector(det_device, app_device, detect_every)
     variant = "A" if method.startswith("A") else ("B-fusion" if "fusion" in method else "B")
-    cfg = EdgeConfig(
+    cfg = tuned_config(
+        variant,
+        "gru" if "GRU" in method else "tcn",
         models_dir=models_dir,
         detector_device=f"{det_device},CPU",
         embed_device=f"{app_device},CPU",
         detect_every=detect_every if variant == "A" else max(detect_every, 3),
-        temporal="gru" if "GRU" in method else "tcn",
     )
     return build_detector(variant, cfg)
 

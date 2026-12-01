@@ -35,7 +35,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--detector-device", default="GPU,CPU", help="OpenVINO device priority of YOLO11n")
     parser.add_argument("--embed-device", default="NPU,GPU,CPU", help="OpenVINO device priority of the embedding network")
     parser.add_argument("--detect-every", type=int, help="run the detector every N frames (default A: 1, B: 3)")
-    parser.add_argument("--threshold", type=float, default=0.5, help="decision threshold of the emergency-with-lights score")
+    parser.add_argument("--threshold", type=float, help="decision threshold of the emergency-with-lights score (default: tuned preset of A-tcn, else 0.5)")
     parser.add_argument("--hw-decode", action="store_true", help="request VA-API hardware decoding")
     parser.add_argument("--encoder", default="cv2", choices=["cv2", "qsv"], help="video encoder (qsv = FFmpeg h264_qsv)")
     parser.add_argument("--log-level", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR"])
@@ -68,16 +68,18 @@ def detector_from_args(args: argparse.Namespace):
     """Build the detector selected on the command line."""
     if args.variant == "none":
         return None
-    from .variants import EdgeConfig, build_detector
+    from .variants import build_detector, tuned_config
 
     every = args.detect_every or (1 if args.variant == "A" else 3)
-    cfg = EdgeConfig(
+    extra = {} if args.threshold is None else {"threshold": args.threshold}
+    cfg = tuned_config(
+        args.variant,
+        args.temporal,
         models_dir=args.models_dir,
         detector_device=args.detector_device,
         embed_device=args.embed_device,
         detect_every=every,
-        threshold=args.threshold,
-        temporal=args.temporal,
+        **extra,
     )
     return build_detector(args.variant, cfg)
 

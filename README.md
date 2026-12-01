@@ -44,6 +44,12 @@ python -m src.evd.app        # desktop GUI (RESCUE LENS): add video -> analysis 
 EVD_METHOD="B: photometric cascade" python -m src.evd.app   # or --method; default "A: CNN + TCN"
 ```
 
+Variant A with the TCN (the GUI default and `--variant A --temporal tcn`) uses the tuned preset `TUNED_A` from
+`ev_pipeline/variants.py`: the fine-tuned single-class vehicle detector
+(`models/yolo11n_vehicle_ft_int8_openvino_model`) and the track decision threshold 0.90, attack 4, release 8,
+minimum 6 temporal updates (chosen on valid, see "Quality improvements" below). `--threshold` overrides the
+threshold; GRU and variant B keep the COCO detector and their previous settings.
+
 The GUI follows the Figma redesign (light and dark theme): upload screen, progress screen and a results
 screen with a player (vehicle and light-bar boxes), a detection timeline and one card per emergency
 vehicle with two independent assessments, vehicle type and light state (active / inactive / cannot be
@@ -76,10 +82,25 @@ chosen on valid).
 | B-noprior | 7/13 | 7/12 | 6.90 | 1.40 | 0.27 | — |
 | K | 10/13 | 8/12 | 3.60 | 2.05 | 0.24 | 14 |
 
-### Quality experiments (branch `feature/quality`, work in progress, **valid** only)
+### Quality improvements: before / after on test
 
-Test has not been used for these yet; the final before/after comparison on test follows once the pieces are
-integrated. Candidate weights are in `models/experiments/`.
+Four variant-A configurations were fixed on **valid** (`training/tune_decision.py`) and then evaluated once on
+test (`training/evaluate_e2e.py --custom ...`, report `reports/e2e_quality.json`). 13 positive and 12 negative clips.
+
+| Configuration | Detector | Temporal | Thr / attack / release / min updates | Clip recall | Neg. clips with false alarm | False alarms / min | Median time to alarm [s] | Localisation recall | FPS |
+|---|---|---|---|---|---|---|---|---|---|
+| old (current A-tcn) | YOLO11n COCO | TCN 16 | 0.87 / 2 / 5 / 1 | 11/13 | 2/12 | 0.90 | 1.53 | 0.53 | 44 |
+| old, tuned decision | YOLO11n COCO | TCN 16 | 0.90 / 2 / 3 / 1 | 10/13 | 1/12 | 0.60 | **1.23** | 0.53 | 50 |
+| new detector | **YOLO11n fine-tuned** | TCN 16 | 0.90 / 4 / 8 / 6 | **13/13** | 1/12 | 0.60 | 1.53 | **0.60** | 46 |
+| **new detector + TCN 32** (best on valid) | **YOLO11n fine-tuned** | **TCN 32 (E4)** | 0.40 / 1 / 5 / 2 | 12/13 | **0/12** | **0.00** | 1.40 | 0.57 | 49 |
+
+Differences of one clip are within noise for 13 / 12 clips. The TCN-32 model is poorly calibrated: its scores sit in a
+narrow band, so on valid the threshold 0.35 gives 7/11 false-alarm clips and 0.45 drops recall to 64 %; the new
+detector with the 16-frame TCN is less sensitive to the threshold.
+
+### Quality experiments on valid
+
+Candidate weights are in `models/experiments/`.
 
 **Vehicle detector** (recall of annotated vehicles on valid video frames, `training/eval_detector.py`):
 
@@ -88,10 +109,15 @@ integrated. Candidate weights are in `models/experiments/`.
 | YOLO11n COCO (current) | 0.681 | 0.541 | 0.598 |
 | YOLO11n COCO, imgsz 960 | 0.677 | — | — |
 | YOLO11m COCO | 0.699 | — | — |
-| **YOLO11n fine-tuned, single class** (`yolo11n_vehicle_ft_interim.pt`, epoch ~15/30) | **0.777** | **0.607** | **0.723** |
+| YOLO11n COCO INT8 OpenVINO (current runtime) | 0.690 | 0.541 | 0.607 |
+| YOLO11n fine-tuned, single class, epoch 8 (`yolo11n_vehicle_ft.pt`, chosen on valid) | 0.777 | 0.607 | 0.723 |
+| YOLO11n fine-tuned, epoch 14 (`experiments/yolo11n_vehicle_ft_interim.pt`) | 0.734 | 0.594 | 0.679 |
+| YOLO11n fine-tuned, epoch 30 (final) | 0.712 | 0.568 | 0.652 |
+| **YOLO11n fine-tuned, epoch 8, INT8 OpenVINO** (`yolo11n_vehicle_ft_int8_openvino_model`) | **0.803** | **0.607** | **0.777** |
 
 Fine-tuning data (`training/build_det_dataset.py`): EVdet + BDD100K vehicles mapped to one class, plus annotated
-video frames with YOLO11m pseudo-labels for the other vehicles.
+video frames with YOLO11m pseudo-labels for the other vehicles. Recall on our videos peaks early (epoch 8) and then
+drifts towards the image datasets, so the checkpoint is chosen by video recall on valid, not by the YOLO val mAP.
 
 **Temporal model** (decision target = emergency vehicle with active lights, `training/eval_temporal.py`).
 *Frozen FPR* = share of windows built from one repeated frame (no flicker) still scored as "lights on"; it shows
@@ -114,7 +140,7 @@ valid clips (`training/tune_decision.py`, which also tunes threshold / hysteresi
 
 Findings so far:
 
-* fine-tuning the detector on our domain gives the largest single gain (+10 pp recall, +12 pp on large vehicles);
+* fine-tuning the detector on our domain gives the largest single gain (INT8 runtime: +11 pp recall, +17 pp on large vehicles);
 * longer windows help a little (32 > 24 ≈ 16);
 * all temporal models still rely mostly on appearance (frozen FPR 0.60–0.80): train has only 9 windows of an
   emergency vehicle with lights off, so the light state cannot be learned from flicker alone;

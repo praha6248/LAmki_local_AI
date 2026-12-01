@@ -62,9 +62,9 @@ def export_student(models: Path, crops: Path, batch: int, calib: int) -> None:
     ov.save_model(quantized, models / "student_int8.xml")
 
 
-def export_temporal(models: Path) -> None:
-    """Export TCN and GRU temporal models with a dynamic batch dimension."""
-    for kind in ("tcn", "gru"):
+def export_temporal(models: Path, kinds: tuple[str, ...] = ("tcn", "gru")) -> None:
+    """Export temporal models ``models/temporal_<kind>.pt`` with a dynamic batch dimension."""
+    for kind in kinds:
         path = models / f"temporal_{kind}.pt"
         if not path.exists():
             continue
@@ -102,6 +102,7 @@ def main() -> None:
     parser.add_argument("--data", type=Path, required=True)
     parser.add_argument("--crops", type=Path, required=True)
     parser.add_argument("--only", nargs="+", default=["yolo", "student", "temporal", "dino"])
+    parser.add_argument("--temporal-kinds", nargs="+", default=["tcn", "gru"], help="e.g. tcn_w32 for models/temporal_tcn_w32.pt")
     parser.add_argument("--embed-batch", type=int, default=8)
     parser.add_argument("--calib", type=int, default=512)
     parser.add_argument("--dino", default="vit_small_patch14_dinov2.lvd142m")
@@ -111,7 +112,7 @@ def main() -> None:
     if "student" in args.only:
         export_student(args.models, args.crops, args.embed_batch, args.calib)
     if "temporal" in args.only:
-        export_temporal(args.models)
+        export_temporal(args.models, tuple(args.temporal_kinds))
     if "dino" in args.only:
         export_dino(args.models, args.dino)
 

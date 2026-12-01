@@ -115,6 +115,35 @@ class EdgeConfig:
     min_updates: int = 1   # temporal decisions a track needs before it may raise an alarm
 
 
+
+# Settings of variant A chosen on the valid videos (training/tune_decision.py) and
+# confirmed once on test (reports/e2e_quality.json): fine-tuned single-class vehicle
+# detector and a stricter track-level decision. Only the TCN was tuned this way.
+TUNED_A = {
+    "tcn": {
+        "detector_model": "yolo11n_vehicle_ft_int8_openvino_model/yolo11n_vehicle_ft.xml",
+        "threshold": 0.90,
+        "attack": 4,
+        "release": 8,
+        "min_updates": 6,
+    },
+}
+
+
+def tuned_config(variant: str, temporal: str, **kwargs) -> EdgeConfig:
+    """``EdgeConfig`` with the tuned preset of variant A applied (explicit ``kwargs`` win).
+
+    The preset is used only when its detector model exists in ``models_dir``;
+    otherwise the default COCO detector and decision are kept.
+    """
+    cfg = EdgeConfig(temporal=temporal, **kwargs)
+    preset = TUNED_A.get(temporal) if variant == "A" else None
+    if preset and (cfg.models_dir / preset["detector_model"]).exists():
+        for key, value in preset.items():
+            if key not in kwargs:
+                setattr(cfg, key, value)
+    return cfg
+
 @dataclass
 class _TrackBuffer:
     """Fixed-length sliding window of per-frame features of one track."""

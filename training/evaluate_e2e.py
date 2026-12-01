@@ -71,7 +71,15 @@ def main() -> None:
     parser.add_argument("--min-alarm-frames", type=int, default=3)
     parser.add_argument("--device", default="CPU")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--custom", nargs="+", default=[],
+                        help="variant-A configs NAME:temporal:detector_model:threshold:attack:release:min_updates")
     args = parser.parse_args()
+    custom = {}
+    for spec in args.custom:
+        name, temporal, det, thr, attack, release, min_updates = spec.split(":")
+        custom[name] = {"temporal": temporal, "detector_model": det, "threshold": float(thr),
+                        "attack": int(attack), "release": int(release), "min_updates": int(min_updates)}
+    args.variants = [v for v in args.variants if v != "none"] + list(custom)
 
     with open(args.data / "wideo/dlugie/manifest.csv", newline="") as fh:
         long_rows = [r for r in csv.DictReader(fh) if r["podzial"] == "test"]
@@ -89,21 +97,25 @@ def main() -> None:
 
     report = {}
     for variant in args.variants:
-        thr = tuned.get(name_map[variant], {}).get("test_tuned", {}).get("threshold", 0.5)
-        base = variant.split("-")[0]
-        cfg = EdgeConfig(
-            models_dir=args.models,
-            detector_device=args.device,
-            embed_device=args.device,
-            detect_every=1 if base == "A" else 3,
-            threshold=thr,
-            temporal=variant.split("-")[1] if base == "A" else "tcn",
-        )
-        if variant == "K":
+        if variant in custom:
+            c = custom[variant]
+            cfg = EdgeConfig(models_dir=args.models, detector_device=args.device, embed_device=args.device, detect_every=1, **c)
+            detector, thr = build_detector("A", cfg), c["threshold"]
+        elif variant == "K":
             from ev_pipeline.evd_adapter import EvdDetector
 
             detector, thr = EvdDetector(args.device, args.device), None
         else:
+            thr = tuned.get(name_map[variant], {}).get("test_tuned", {}).get("threshold", 0.5)
+            base = variant.split("-")[0]
+            cfg = EdgeConfig(
+                models_dir=args.models,
+                detector_device=args.device,
+                embed_device=args.device,
+                detect_every=1 if base == "A" else 3,
+                threshold=thr,
+                temporal=variant.split("-")[1] if base == "A" else "tcn",
+            )
             detector = build_detector("A" if base == "A" else variant, cfg)
         per_clip, all_times, hits, total = {}, [], 0, 0
         for cid, rel, kind in clips:
