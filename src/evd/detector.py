@@ -26,7 +26,7 @@ class VehicleDetector:
             self.device = devices.ultralytics_device(cfg.detector_device)
         else:
             print(f"[detector] {path} not found -> using yolo26s.pt (PyTorch, CPU). "
-                  f"Run scripts/export_models.py to get the OpenVINO model.")
+                  f"Run tools/export_ov.py to get the OpenVINO model.")
             self.model = YOLO("yolo26s.pt")
             self.device = "cpu"
         self.reset()

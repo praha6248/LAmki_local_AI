@@ -11,17 +11,17 @@ if errorlevel 1 goto fail
 
 if not exist models\yolo26s_openvino_model (
   echo [setup] Exporting models to OpenVINO ...
-  %DC% run --rm evd python3 scripts/export_models.py
+  %DC% run --rm evd python tools/export_ov.py
   if errorlevel 1 goto fail
 )
 
 if "%~1"=="" (
-  %DC% run --rm evd python3 -m src.evd.app
+  %DC% run --rm evd python -m src.evd.app
   goto done
 )
 set "IN_DIR=%~dp1"
 set "IN_DIR=%IN_DIR:~0,-1%"
-%DC% run --rm -v "%IN_DIR%:/app/input:ro" evd python3 -m src.evd.app "/app/input/%~nx1"
+%DC% run --rm -v "%IN_DIR%:/app/input:ro" evd python -m src.evd.app "/app/input/%~nx1"
 
 :done
 if errorlevel 1 goto fail

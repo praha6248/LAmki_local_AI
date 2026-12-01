@@ -1,7 +1,7 @@
 """Export all models to OpenVINO IR in models/. Run ONCE (needs internet); afterwards everything is offline.
 
-    python scripts/export_models.py                                   # YOLO26s + CLIP + DINOv2
-    python scripts/export_models.py --only yolo --yolo yolo11n --int8  # extra: small INT8 detector
+    uv run python tools/export_ov.py                                   # YOLO26s + CLIP + DINOv2
+    uv run python tools/export_ov.py --only yolo --yolo yolo11n --int8  # extra: small INT8 detector
 """
 import argparse
 import shutil
@@ -50,6 +50,7 @@ def export_clip(hf_id="openai/clip-vit-base-patch32", model=None, processor=None
     import openvino as ov
     import torch
     from transformers import CLIPModel, CLIPTokenizer
+
     from src.evd.appearance import CLASSES
 
     model = model or CLIPModel.from_pretrained(hf_id).eval()

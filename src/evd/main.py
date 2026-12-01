@@ -12,7 +12,7 @@ from pathlib import Path
 from . import devices
 from .annotate import annotate_frame
 from .appearance import TypeClassifier
-from .config import Config
+from .config import Config, load_config
 from .decision import DecisionEngine
 from .detector import VehicleDetector
 from .flash import FlashAnalyzer
@@ -45,7 +45,7 @@ class Pipeline:
         video = Path(video)
         out_dir = Path(out_dir or ROOT / "output")
         if json_path == "":
-            json_path = str(out_dir / f"{video.stem}.json")
+            json_path = str(out_dir / f"{video.stem}.jsonl")
         if write_video and video_path is None:
             video_path = out_dir / f"{video.stem}_annotated.mp4"
 
@@ -64,7 +64,8 @@ class Pipeline:
             self.detector.reset()  # per-video state: fresh tracker, flashing buffers, decisions
             self.classifier.reset()
             flash = FlashAnalyzer(cfg, info.fps)
-            decision = DecisionEngine(cfg, info.fps, has_classifier=self.classifier.backend != "none")
+            decision = DecisionEngine(cfg, info.fps, has_classifier=self.classifier.backend != "none",
+                                      probs_fn=self.classifier.probs)
             try:
                 if write_video:
                     sink = VideoSink(video_path, info.fps, (info.width, info.height))
@@ -107,7 +108,7 @@ class Pipeline:
                         timings = {"detect": t1 - t0, "flash": t2 - t1, "type": t3 - t2,
                                    "decision": t4 - t3, "draw": t5 - t4, "total": elapsed}
                         state = self._state(index, ts, info, tracks, types, flashes, active, meter,
-                                            timings, record, alerts)
+                                            timings, record, alerts, decision.reason)
                         if not hook(frame, state):
                             interrupted = True
                             break
@@ -139,7 +140,8 @@ class Pipeline:
                 log.info("JSON:  %s", json_path)
         return stats
 
-    def _state(self, index, ts, info, tracks, types, flashes, active, meter, timings, record, alerts) -> dict:
+    def _state(self, index, ts, info, tracks, types, flashes, active, meter, timings, record, alerts,
+               reasons=None) -> dict:
         """Per-frame state for the GUI."""
         act = {a.track_id for a in active}
         tr = []
@@ -152,6 +154,10 @@ class Pipeline:
                 "transitions": fl.transitions if fl else 0, "score": round(fl.score, 2) if fl else 0.0,
                 "level": round(fl.level, 3) if fl else 0.0, "flashing": bool(fl and fl.flashing),
                 "alternating": bool(fl and fl.alternating), "active": t.track_id in act,
+                "freq_hz": fl.freq_hz if fl else 0.0,
+                "stage": ("T3" if fl.t3 else "T2" if fl.t2 else "T1" if fl.t1 else "-") if fl else "-",
+                "reason": (reasons or {}).get(t.track_id, ""),
+                "lightbar": list(fl.lightbar_box) if fl and fl.lightbar_box else None,
             })
         # waveform: signal of the best candidate (active > flashing blue/red > the rest)
         cand = sorted((x for x in tr if x["color"] in ("blue", "red", "blue+red")),
@@ -171,7 +177,7 @@ class Pipeline:
 
 
 def build_config(args) -> Config:
-    cfg = Config()
+    cfg = load_config(getattr(args, "config", None))
     cfg.debug = getattr(args, "debug", False)
     if getattr(args, "det_device", None):
         cfg.detector_device = args.det_device
@@ -185,6 +191,7 @@ def build_config(args) -> Config:
 
 
 def add_common_args(ap: argparse.ArgumentParser) -> None:
+    ap.add_argument("--config", help="YAML config (default: configs/default.yaml)")
     ap.add_argument("--det-device", help="CPU / GPU / NPU for YOLO")
     ap.add_argument("--app-device", help="CPU / GPU / NPU for CLIP / DINOv2")
     ap.add_argument("--type-backend", help="auto / dinov2 / clip / none")
@@ -196,7 +203,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="evd", description="Detect active emergency vehicles in an MP4 file")
     ap.add_argument("input", type=Path, help="input MP4")
     ap.add_argument("--output-dir", type=Path, default=ROOT / "output")
-    ap.add_argument("--json", dest="output_json", help=".json document or .jsonl lines; '-' = JSON Lines to stdout")
+    ap.add_argument("--json", dest="output_json", help=".jsonl lines (default) or .json document; '-' = stdout")
     ap.add_argument("--no-video", action="store_true", help="do not write the annotated video")
     ap.add_argument("--realtime", action="store_true", help="throttle to the source frame rate")
     ap.add_argument("--max-frames", type=int)

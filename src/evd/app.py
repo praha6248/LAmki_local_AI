@@ -8,30 +8,48 @@ from __future__ import annotations
 
 import os
 import sys
-import threading
 import time
 from pathlib import Path
 
 # Qt must be imported BEFORE cv2 (opencv-python sets its own Qt plugin path)
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QImage, QKeySequence, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame,
-                               QGroupBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow,
-                               QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
-                               QSplitter, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
+    QFormLayout,
+    QFrame,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QPlainTextEdit,
+    QProgressBar,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QSplitter,
+    QVBoxLayout,
+    QWidget,
+)
 
 _qt_plugin_env = os.environ.get("QT_QPA_PLATFORM_PLUGIN_PATH")
-import cv2  # noqa: E402
+import cv2
+
 if _qt_plugin_env is None:
     os.environ.pop("QT_QPA_PLATFORM_PLUGIN_PATH", None)
 
-from . import devices  # noqa: E402
-from .config import Config  # noqa: E402
-from .main import ROOT, Pipeline  # noqa: E402
-from .session import NAMES, Session  # noqa: E402
+from . import devices
+from .config import DEFAULT_DATASET, load_config
+from .main import ROOT, Pipeline
+from .session import NAMES, Session
 
 VIDEO_EXT = {".mp4", ".avi", ".mov", ".mkv", ".webm", ".m4v"}
-DATASET = Path("/app/dataset") if Path("/app/dataset").exists() else ROOT.parent / "dataset_ujednolicony"
+DATASET = DEFAULT_DATASET
 
 C_BG, C_PANEL, C_PANEL2, C_LINE = "#0e1116", "#161b22", "#1c232c", "#2a323d"
 C_TEXT, C_MUTED, C_RED, C_GREEN, C_BLUE, C_YELLOW, C_AMBER = (
@@ -84,7 +102,7 @@ class Worker(QObject):
             key = (opts["detector_model"], opts["det_device"], opts["app_device"], opts["type_backend"])
             if self.pipeline is None or key != self.key:
                 self.status.emit("loading", "Loading models (the first start can take a few seconds)...")
-                cfg = Config()
+                cfg = load_config()
                 cfg.detector_model, cfg.detector_device, cfg.appearance_device, cfg.type_backend = key
                 self.pipeline, self.key = Pipeline(cfg), key
             cfg = self.pipeline.cfg
@@ -130,7 +148,7 @@ class VideoView(QLabel):
         self._img = img
         self._refresh()
 
-    def resizeEvent(self, e):  # noqa: N802
+    def resizeEvent(self, e):
         self._refresh()
         super().resizeEvent(e)
 
@@ -147,7 +165,7 @@ class WaveWidget(QWidget):
         self.session_ref = session_ref
         self.setMinimumHeight(130)
 
-    def paintEvent(self, _):  # noqa: N802
+    def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         W, H = self.width(), self.height()
@@ -335,17 +353,22 @@ class MainWindow(QMainWindow):
         form = QFormLayout(sw)
         self.opt_model = QComboBox()
         models = sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / "models").glob("*_openvino_model") if p.is_dir())
-        self.opt_model.addItems(models or [Config().detector_model])
-        if Config().detector_model in models:
-            self.opt_model.setCurrentText(Config().detector_model)
+        base = load_config()
+        self.opt_model.addItems(models or [base.detector_model])
+        if base.detector_model in models:
+            self.opt_model.setCurrentText(base.detector_model)
         self.opt_type = QComboBox()
         self.opt_type.addItems(["auto", "clip", "dinov2", "none"])
+        self.opt_type.setCurrentText(base.type_backend)
         self.opt_det = QComboBox()
         self.opt_det.addItems(["GPU", "NPU", "CPU"])
+        self.opt_det.setCurrentText(base.detector_device)
         self.opt_app = QComboBox()
         self.opt_app.addItems(["GPU", "NPU", "CPU"])
+        self.opt_app.setCurrentText(base.appearance_device)
         self.opt_n = QComboBox()
         self.opt_n.addItems(["1", "2", "3"])
+        self.opt_n.setCurrentText(str(base.detect_every_n))
         self.opt_rt = QCheckBox("real-time playback speed")
         self.opt_rt.setChecked(True)
         self.opt_dbg = QCheckBox("labels above vehicles")
@@ -427,11 +450,11 @@ class MainWindow(QMainWindow):
         if f:
             self.start(f)
 
-    def dragEnterEvent(self, e):  # noqa: N802
+    def dragEnterEvent(self, e):
         if e.mimeData().hasUrls():
             e.acceptProposedAction()
 
-    def dropEvent(self, e):  # noqa: N802
+    def dropEvent(self, e):
         for u in e.mimeData().urls():
             if u.isLocalFile():
                 self.start(u.toLocalFile())
@@ -509,9 +532,11 @@ class MainWindow(QMainWindow):
             f"<tr style='color:{C_RED if t['active'] else C_TEXT}'><td>#{t['id']}</td>"
             f"<td>{NAMES.get(t['type'], t['type'] or '?')} {t['type_conf']:.2f}</td>"
             f"<td><span style='color:{LIGHT_COLOR.get(t['color'], C_MUTED)}'>●</span> {t['color'] or '—'}</td>"
-            f"<td>{t['transitions']}{' ⇄' if t['alternating'] else ''}</td><td>{t['score']:.2f}</td></tr>" for t in trs)
+            f"<td>{t['stage']} {t['freq_hz']:.1f}Hz{' ⇄' if t['alternating'] else ''}</td><td>{t['score']:.2f}</td></tr>"
+            + (f"<tr><td></td><td colspan='4' style='color:{C_MUTED};font-size:11px'>{t['reason']}</td></tr>"
+               if t['reason'] and t['color'] in ('blue', 'red', 'blue+red') else "") for t in trs)
         self.tracks_lbl.setText(f"<table width='100%' style='font-family:monospace;font-size:12px'>"
-                                f"<tr style='color:{C_MUTED}'><td>ID</td><td>type</td><td>light</td><td>on/off</td>"
+                                f"<tr style='color:{C_MUTED}'><td>ID</td><td>type</td><td>light</td><td>cascade</td>"
                                 f"<td>score</td></tr>{rows}</table>")
         import json
         self.json_box.setPlainText(json.dumps(st["record"], indent=1))
@@ -519,7 +544,7 @@ class MainWindow(QMainWindow):
     def on_finished(self, stats: dict) -> None:
         self.session.finished(stats)
         self._add_event(self.session.events[-1])
-        self._log(None, "info", f"Saved: output/app/{self.current.stem}_annotated.mp4 and {self.current.stem}.json")
+        self._log(None, "info", f"Saved: output/app/{self.current.stem}_annotated.mp4 and {self.current.stem}.jsonl")
         self.busy = False
         self.on_status("stopped" if stats.get("interrupted") else "done", "")
         self._buttons()
@@ -576,7 +601,7 @@ class MainWindow(QMainWindow):
         foot = f"<p style='color:{C_MUTED}'>whole frame: <b>{total:.0f} ms</b></p>" if total else ""
         self.steps_lbl.setText(f"<table width='100%' cellspacing='4'>{''.join(rows)}</table>{foot}")
 
-    def closeEvent(self, e):  # noqa: N802
+    def closeEvent(self, e):
         self.worker.stop_flag = True
         self.worker.paused = False
         self.thread.quit()

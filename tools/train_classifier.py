@@ -1,7 +1,7 @@
 """Train the vehicle-type classifier on frozen DINOv2 embeddings.
 
-Needs models/dinov2_small_ov/model.xml (export_models.py) and data/crops/<class>/*.jpg (build_crops.py).
-    python scripts/train_classifier.py
+Needs models/dinov2_small_ov/model.xml (tools/export_ov.py) and data/crops/<class>/*.jpg (tools/build_crops.py).
+    uv run python tools/train_classifier.py
 Output: models/type_classifier.pkl; the app then switches from CLIP to DINOv2 automatically.
 """
 import pickle
@@ -16,8 +16,8 @@ from sklearn.model_selection import train_test_split
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from src.evd import devices  # noqa: E402
-from src.evd.appearance import CLASSES, IMNET_MEAN, IMNET_STD, FullProba, preprocess  # noqa: E402
+from src.evd import devices
+from src.evd.appearance import CLASSES, IMNET_MEAN, IMNET_STD, FullProba, preprocess
 
 CROPS = ROOT / "data" / "crops"
 CACHE = ROOT / "data" / "dinov2_embeds.npz"
@@ -27,7 +27,7 @@ MAX_PER_CLASS = 3000
 def embed_all():
     xml = ROOT / "models" / "dinov2_small_ov" / "model.xml"
     if not xml.exists():
-        sys.exit("DINOv2 IR not found, run: python scripts/export_models.py --only dinov2")
+        sys.exit("DINOv2 IR not found, run: python tools/export_ov.py --only dinov2")
     model = devices.core().compile_model(str(xml), devices.pick("GPU"))
     X, y = [], []
     for ci, c in enumerate(CLASSES):

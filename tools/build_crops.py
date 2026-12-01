@@ -1,6 +1,6 @@
 """Vehicle crops from YOLO-format datasets -> data/crops/<class>/*.jpg (training data for the type classifier).
 
-    python scripts/build_crops.py --src /app/dataset/pojazd/evdet /app/dataset/pojazd/bdd100k
+    uv run python tools/build_crops.py --src ../dataset_ujednolicony/pojazd/evdet ../dataset_ujednolicony/pojazd/bdd100k
 Each dataset needs data.yaml (names) and */images + */labels folders. Class names are mapped by keywords
 (map_class); unmatched classes are skipped. Only the train split is used by default.
 """

@@ -1,0 +1,75 @@
+# All tunable values. Do not hardcode thresholds in src/: they get re-tuned against the validation set,
+# and a change you cannot diff is a change you cannot undo. Frame windows are given at 30 FPS and are
+# rescaled to the actual video frame rate.
+
+# -- devices ---------------------------------------------------
+devices:
+  detector: GPU          # CPU / GPU / NPU; unavailable devices fall back NPU -> GPU -> CPU
+  embedder: GPU
+
+# -- detection -------------------------------------------------
+detector:
+  model_ir: models/yolo26s_openvino_model   # e.g. models/yolo11n_int8_openvino_model (tools/export_ov.py --yolo yolo11n --int8)
+  imgsz: 640
+  conf: 0.20             # low on purpose: recall > precision (a spurious box is filtered out by the absence of flicker)
+  classes: [2, 3, 5, 7]  # COCO: car, motorcycle, bus, truck
+  every_n_frames: 1      # >1: run YOLO every Nth frame, boxes are extrapolated in between
+
+# -- regions of interest ---------------------------------------
+roi:
+  roof_top_pct: 0.45     # upper part of the vehicle box that is analysed
+  roof_expand_up: 0.15   # +15% above the box (light bars overhang)
+
+# -- photometry (path B, every frame) --------------------------
+photometry:
+  baseline_window: 20    # frames in the rolling median that defines "normal" brightness per cell
+  bright_k: 1.10         # a cell is lit only if brighter than k x its rolling median
+  sat_min: 80            # saturation gate for coloured light
+  val_min: 100           # min brightness of coloured light
+  blown_v: 250           # blown-out core: V above this ...
+  blown_s: 40            # ... and S below this; its colour is taken from the surrounding ring
+  ring_px: 3             # ring width around a blown-out core (px)
+  hue:                   # OpenCV hue 0..179
+    red:   [[0, 8], [165, 179]]
+    amber: [[10, 30]]
+    blue:  [[95, 130]]
+  min_blob_cells: 4      # min. flashing blob size on the 64x32 ROI grid
+  min_coherence: 0.80    # a lamp blinks as a whole (0.5 = random noise, 1 = perfect)
+  min_amplitude: 0.45    # min. amplitude of the flashing signal (0..1)
+
+# -- temporal cascade ------------------------------------------
+temporal:
+  t1_window: 4           # ~130 ms: rising edge -> provisional alert
+  t2_window: 12          # ~400 ms: confirmation (on/off transitions + amplitude)
+  t3_window: 45          # ~1.5 s: frequency, duty cycle, periodicity, anti-phase -> high confidence
+  t1_edge_min: 1.8       # rising edge: current level >= this x the previous mean
+  freq_band_hz: [0.8, 6.0]
+  duty_range: [0.10, 0.90]
+  min_periodicity: 0.30  # autocorrelation peak inside the frequency band
+
+# -- decision --------------------------------------------------
+decision:
+  attack_frames: 2       # frames with score >= attack_score to switch the alert on
+  attack_score: 0.60
+  release_frames: 10     # frames with score < release_score to switch it off
+  release_score: 0.35
+  provisional: false     # true: T1 rising edge alone may start the alert (lower TTAL, more false alerts)
+  type_mode: gate        # gate: emergency type required, confident civilian vetoes | prior: capped prior only
+  prior_cap: 0.15        # ceiling on the appearance prior in "prior" mode
+  type_min_conf: 0.35
+  civilian_veto_conf: 0.65
+  gates:
+    min_track_age: 3          # same track_id for at least N frames
+    rel_width: [0.12, 0.98]     # light-bar width / vehicle width (Lucjan: 0.30-0.95; 0.30 rejected real roof beacons) - calibrate on valid
+    aspect: [1.5, 12.0]       # light-bar box width / height
+
+# -- path A (appearance prior, optional) -----------------------
+embedder:
+  impl: auto             # auto | dinov2 | clip | none
+  every_n_frames: 10
+  history: 8             # predictions kept per track, weighted by crop size and recency
+  recency: 0.8
+
+# -- output ----------------------------------------------------
+output:
+  draw_all_vehicles: true

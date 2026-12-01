@@ -1,23 +1,47 @@
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# uv / venv (uv.lock IS committed: same versions on every machine)
 .venv/
 venv/
+
+# IDE / OS
 .idea/
 .vscode/
+.DS_Store
+Thumbs.db
 
-# large files are not committed
+# models and weights (exported locally with tools/export_ov.py)
 models/*
 !models/.gitkeep
+*.pt
+*.onnx
+*.bin
+*.blob
+
+# data: large files stay out, labels stay in the repo (small, valuable, not reproducible)
 data/*
 !data/.gitkeep
+!data/labels/
+!data/labels/**
+
+# videos and outputs
 test_videos/*
 !test_videos/.gitkeep
 output/*
 !output/.gitkeep
-*.pt
 *.mp4
+*.avi
+*.mkv
 *.zip
 runs/
 
-# GPU driver debug dumps
+# Intel GPU compiler dumps
 *.errors.txt
+
+# team folders that live next to / inside the working copy
+LAmki_local_AI
+dataset_ujednolicony

@@ -7,7 +7,9 @@ services:
     image: lamki-evd
     volumes:
       - ./src:/app/src                            # code mounted live: no rebuild needed after code changes
-      - ./scripts:/app/scripts
+      - ./tools:/app/tools
+      - ./configs:/app/configs
+      - ./run.py:/app/run.py
       - ./models:/app/models
       - ./test_videos:/app/test_videos
       - ./output:/app/output

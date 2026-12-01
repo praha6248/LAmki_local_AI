@@ -1,8 +1,8 @@
-"""Per-frame metadata (same format as the baseline branch).
+"""Per-frame metadata.
 
-.json  -> document {"video": {...}, "frames": [...], "summary": {...}}
-.jsonl -> one JSON line per frame (streamed, complete even if interrupted); "-" -> JSON Lines to stdout
-Required keys: emergency_active, vehicles[].confidence, vehicles[].box_2d (+ lightbar_box_2d, type).
+.jsonl (default) -> one JSON object per frame, streamed (complete even if interrupted); "-" -> stdout
+.json            -> document {"video": {...}, "frames": [...], "summary": {...}}
+Per frame: frame_id, timestamp_ms, emergency_active, vehicles[box_2d, confidence, lightbar_box_2d, track_id, type], fps.
 """
 from __future__ import annotations
 
@@ -13,23 +13,22 @@ from pathlib import Path
 STDOUT = "-"
 
 
-def frame_record(frame_index: int, timestamp_ms: float, pipeline_fps: float, active) -> dict:
+def frame_record(frame_id: int, timestamp_ms: float, fps: float, active) -> dict:
     vehicles = []
     for v in active:
-        d = {"confidence": round(float(v.confidence), 4), "box_2d": [int(c) for c in v.box]}
+        d = {"box_2d": [int(c) for c in v.box], "confidence": round(float(v.confidence), 4)}
         if v.lightbar_box:
             d["lightbar_box_2d"] = [int(c) for c in v.lightbar_box]
+        d["track_id"] = int(v.track_id)
         if v.vtype:
             d["type"] = v.vtype
-        if v.source != "model":
-            d["source"] = v.source
         vehicles.append(d)
     return {
-        "frame_index": frame_index,
-        "timestamp_ms": round(timestamp_ms, 3),
-        "pipeline_fps": round(pipeline_fps, 2),
+        "frame_id": frame_id,
+        "timestamp_ms": round(timestamp_ms, 1),
         "emergency_active": len(vehicles) > 0,
         "vehicles": vehicles,
+        "fps": round(fps, 1),
     }
 
 

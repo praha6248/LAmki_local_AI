@@ -1,6 +1,6 @@
 """Clip-level evaluation on the team dataset (dataset_ujednolicony/wideo/<set>/manifest.csv).
 
-    python scripts/eval_dataset.py --split valid --type-backend clip
+    uv run python tools/evaluate.py --split valid --type-backend clip
 
 Label: rodzaj_lampy_docelowej = emergency -> POSITIVE (police / fire / ambulance with lights on),
        warning -> NEGATIVE (tow trucks, road works, ploughs: amber beacons).
@@ -16,12 +16,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from src.evd.main import Pipeline, add_common_args, build_config  # noqa: E402
+from src.evd.config import DEFAULT_DATASET
+from src.evd.main import Pipeline, add_common_args, build_config
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--dataset", default="/app/dataset")
+    ap.add_argument("--dataset", default=str(DEFAULT_DATASET))
     ap.add_argument("--set", default="dlugie", help="dlugie / krotkie")
     ap.add_argument("--split", default="valid", help="train / valid / test / all")
     ap.add_argument("--limit", type=int, default=0, help="max number of clips (0 = all)")

@@ -10,3 +10,6 @@ test_videos
 runs
 *.pt
 *.mp4
+*.jsonl
+*.errors.txt
+scripts
