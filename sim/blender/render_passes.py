@@ -7,12 +7,12 @@ Usage::
         [--scenario follow|oncoming|parked|crossing] [--vehicle ambulance_van|police_sedan|police_van|fire_truck] \
         [--tod day_clear|overcast|dusk|night|night_wet] [--frames 180] [--fps 30] [--res 1280x720]
 
-For every frame five EEVEE renders are written as half-float OpenEXR (linear,
-scene-referred):
+For every frame five EEVEE renders are written as Radiance RGBE ``.hdr`` (linear,
+scene-referred; OpenCV reads it natively):
 
-* ``base/NNNN.exr`` - the scene with all beacon groups off (sun, sky, street
+* ``base/NNNN.hdr`` - the scene with all beacon groups off (sun, sky, street
   lights, head / tail lights on as the time of day requires),
-* ``g0 .. g3/NNNN.exr`` - *only* beacon group ``gK`` lit, white, strength 1
+* ``g0 .. g3/NNNN.hdr`` - *only* beacon group ``gK`` lit, white, strength 1
   (world, sun and every other light off).
 
 Light transport is linear, so ``base + sum_k colour_k * drive_k * gK`` is the
@@ -62,6 +62,8 @@ def parse() -> argparse.Namespace:
     p.add_argument("--fps", type=int, default=30)
     p.add_argument("--res", default="1280x720")
     p.add_argument("--samples", type=int, default=16)
+    p.add_argument("--raytracing", action="store_true", help="EEVEE ray-traced reflections (slower; wet roads)")
+    p.add_argument("--no-motion-blur", action="store_true")
     p.add_argument("--civilians", type=int, default=-1, help="number of civilian cars (-1: random 0-3)")
     return p.parse_args(argv)
 
@@ -213,20 +215,16 @@ def main() -> None:
     scene.frame_start, scene.frame_end = 1, args.frames
     scene.eevee.taa_render_samples = args.samples
     try:
-        scene.eevee.use_raytracing = True
+        scene.eevee.use_raytracing = bool(args.raytracing)
     except AttributeError:
         pass
-    scene.render.use_motion_blur = True
-    scene.render.motion_blur_shutter = rng.uniform(0.3, 0.6)
+    scene.render.use_motion_blur = not args.no_motion_blur
+    scene.render.motion_blur_shutter = rng.uniform(0.12, 0.35)
     scene.view_settings.view_transform = "Standard"
     im = scene.render.image_settings
-    im.file_format = "OPEN_EXR"
-    im.color_depth = "16"
+    # Radiance RGBE (.hdr): linear float, readable by OpenCV without OpenEXR support.
+    im.file_format = "HDR"
     im.color_mode = "RGB"
-    try:
-        im.exr_codec = "DWAA"
-    except TypeError:
-        im.exr_codec = "ZIP"
 
     night = tod in ("night", "night_wet")
     wet = tod == "night_wet" or (tod == "overcast" and rng.random() < 0.5)
@@ -253,9 +251,11 @@ def main() -> None:
     if scenario == "crossing":
         yaw0 = rng.uniform(-8, 8)
     shake = rng.uniform(0.05, 0.5)
+    jitter = [0.0, 0.0, 0.0]
     for i, (cl, cy, el, ey, _v) in enumerate(motion):
         f = i + 1
-        jitter = [rng.gauss(0, shake) for _ in range(3)]
+        # Smooth (AR(1)) camera shake: a per-frame white jitter would smear every frame.
+        jitter = [0.85 * j + rng.gauss(0, shake * 0.3) for j in jitter]
         cam.location = cl
         cam.rotation_euler = Euler((math.radians(90 + pitch0 + jitter[0]), math.radians(roll0 + jitter[1]),
                                     math.radians(-90 + yaw0 + jitter[2]) + cy))
@@ -332,7 +332,7 @@ def main() -> None:
                 for u in rig.units[g]:
                     lb, _t = project_box(scene, cam, corners(u), w, h)
                     if lb and visible(scene, depsgraph, cam_loc, u):
-                        part = u.name.split("_")[2]
+                        part = "_".join(u.name.split("_")[2:-1])
                         lamps.append({"name": u.name, "group": g, "part": part, "xyxy_norm": lb})
             objs.append({"cls": meta["cls"], "kind": vehicle, "track_id": 1, "xyxy_norm": box, "truncated": trunc,
                          "pixels": int((box[2] - box[0]) * w * (box[3] - box[1]) * h * 0.8), "emergency": True,
@@ -346,7 +346,7 @@ def main() -> None:
         meta["per_frame"].append({"f": i, "t": round(i / args.fps, 4), "objects": objs})
         for p in ("base", *GROUPS):
             set_pass(p)
-            scene.render.filepath = str(out / p / f"{i:04d}.exr")
+            scene.render.filepath = str(out / p / f"{i:04d}.hdr")
             bpy.ops.render.render(write_still=True)
         if i % 30 == 0:
             print(f"[render_passes] frame {i}/{args.frames} {time.time() - t0:.1f}s", flush=True)
