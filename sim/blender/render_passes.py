@@ -274,8 +274,8 @@ def main() -> None:
             parts[k].node_tree.nodes["Principled BSDF"].inputs["Emission Strength"].default_value = (20.0 if k == "head" else 5.0) if lights_on_base else 0.0
             ambient_mats.append(parts[k])
         mode = rng.choice(["parked_far_side", "oncoming"]) if scenario not in ("oncoming", "parked") else "parked_far_side"
-        if scenario == "crossing":
-            mode = "parked_far_side"
+        if scenario == "crossing" or abs(sparams.get("ev_lane_offset", 0.0)) > 1.0:
+            mode = "parked_far_side"   # the EV occupies the opposite lane: no oncoming traffic through it
         x0 = rng.uniform(10, 60) + c * 9
         v = rng.uniform(5, 12)
         for i in range(args.frames):
