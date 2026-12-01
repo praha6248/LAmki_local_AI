@@ -7,7 +7,7 @@ Intended to run as the systemd user service ``lamki-quality`` (see
 1. assemble 16-frame training windows; manual ``inactive`` clip labels become
    light negatives of the emergency tracks (``training/build_sequences.py``);
 2. train a TCN with the E4 recipe (frozen-window negatives + hard negatives);
-3. export it to OpenVINO as ``models/temporal_tcn_lab.xml``;
+3. export the candidate to OpenVINO as ``models/temporal_tcn_lab_candidate.xml``;
 4. record the current preset (``TUNED_A``) and the candidate on the valid clips
    and tune threshold / hysteresis for both (inactive clips count as false alarms);
 5. evaluate both tuned configurations once on test;
@@ -31,7 +31,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from ev_pipeline.variants import TUNED_A
+from ev_pipeline.variants import tuned_config
 
 log = logging.getLogger("quality_run")
 REPO = Path(__file__).resolve().parents[1]
@@ -107,7 +107,10 @@ def main() -> None:
     if args.labels.exists():
         shutil.copy(args.labels, out / "labels_used.csv")
     data = str(args.data)
-    detector = TUNED_A["tcn"]["detector_model"]
+    models = REPO / "models"
+    baseline = tuned_config("A", "tcn", models_dir=models)
+    detector = baseline.detector_model
+    candidate = "tcn_lab_smoke" if args.smoke else "tcn_lab_candidate"
 
     if not args.skip_train:
         seq = work / "seq"
@@ -117,15 +120,13 @@ def main() -> None:
         run([PY, "-m", "training.train_temporal", "--seq", str(seq), "--out", str(work), "--models", "tcn",
              "--epochs", str(args.epochs), "--patience", "12", "--emb-drop", "0.5", "--wd", "0.05", "--still-light-ignore",
              "--freeze-neg", "0.3", "--hard-neg-model", "models/temporal_tcn.pt", "--tag", "_lab"], logfile)
-        name = "tcn_lab_smoke" if args.smoke else "tcn_lab"
-        shutil.copy(work / "temporal_tcn_lab.pt", REPO / f"models/temporal_{name}.pt")
+        shutil.copy(work / "temporal_tcn_lab.pt", models / f"temporal_{candidate}.pt")
         run([PY, "-c", "from pathlib import Path; from training.export_openvino import export_temporal; "
-             f"export_temporal(Path('models'), ('{name}',))"], logfile)
+             f"export_temporal(Path('models'), ('{candidate}',))"], logfile)
 
-    candidates = {"current": "tcn"}
-    lab = "tcn_lab_smoke" if args.smoke else "tcn_lab"
-    if (REPO / f"models/temporal_{lab}.xml").exists():
-        candidates["labels"] = lab
+    candidates = {"current": baseline.temporal}
+    if (models / f"temporal_{candidate}.xml").is_file() and (models / f"temporal_{candidate}.bin").is_file():
+        candidates["labels"] = candidate
     tuned = {}
     for name, temporal in candidates.items():
         pkl, res = work / f"valid_{name}.pkl", work / f"valid_{name}_tuning.json"

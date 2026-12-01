@@ -116,16 +116,24 @@ class EdgeConfig:
 
 
 
-# Settings of variant A chosen on the valid videos (training/tune_decision.py) and
-# confirmed once on test (reports/e2e_quality.json): fine-tuned single-class vehicle
-# detector and a stricter track-level decision. Only the TCN was tuned this way.
+# Variant A settings selected on valid and evaluated on test. The original TCN
+# settings were used for reports/e2e_quality.json, and tcn_lab for run 20261201_1628.
+_VEHICLE_DETECTOR = "yolo11n_vehicle_ft_int8_openvino_model/yolo11n_vehicle_ft.xml"
+
 TUNED_A = {
     "tcn": {
-        "detector_model": "yolo11n_vehicle_ft_int8_openvino_model/yolo11n_vehicle_ft.xml",
+        "detector_model": _VEHICLE_DETECTOR,
         "threshold": 0.90,
         "attack": 4,
         "release": 8,
         "min_updates": 6,
+    },
+    "tcn_lab": {
+        "detector_model": _VEHICLE_DETECTOR,
+        "threshold": 0.45,
+        "attack": 1,
+        "release": 12,
+        "min_updates": 4,
     },
 }
 
@@ -133,11 +141,16 @@ TUNED_A = {
 def tuned_config(variant: str, temporal: str, **kwargs) -> EdgeConfig:
     """``EdgeConfig`` with the tuned preset of variant A applied (explicit ``kwargs`` win).
 
-    The preset is used only when its detector model exists in ``models_dir``;
-    otherwise the default COCO detector and decision are kept.
+    Variant A's TCN uses the labelled model when its OpenVINO files and tuned
+    vehicle detector are available. Older model directories keep the original TCN.
     """
     cfg = EdgeConfig(temporal=temporal, **kwargs)
-    preset = TUNED_A.get(temporal) if variant == "A" else None
+    if variant == "A" and temporal == "tcn":
+        lab = cfg.models_dir / "temporal_tcn_lab"
+        detector = cfg.models_dir / _VEHICLE_DETECTOR
+        if detector.is_file() and all(lab.with_suffix(ext).is_file() for ext in (".xml", ".bin")):
+            cfg.temporal = "tcn_lab"
+    preset = TUNED_A.get(cfg.temporal) if variant == "A" else None
     if preset and (cfg.models_dir / preset["detector_model"]).exists():
         for key, value in preset.items():
             if key not in kwargs:

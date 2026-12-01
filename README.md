@@ -1,34 +1,140 @@
 # LAmki_local_AI
-Uruchomienie lokalnie:
 
-python -m ev_pipeline data/video.mp4
-Inne przydatne flagi: --no-display, --realtime (tempo jak w oryginalnym wideo), --max-frames N, --no-video, --no-json.
+LAmki detects emergency vehicles with active lights in road video. The RESCUE LENS desktop app shows the annotated video,
+a timeline, and separate assessments of vehicle type and light state. The CLI can also write per-frame JSON.
 
-Docker (filmy wrzucamy do data/, wyniki pojawiają się w output/):
+## Run locally
 
-Bez okna podglądu (Linux i Windows):
+From the repository root, using the project’s Python environment:
 
+```bash
+python -m src.evd.app
+python -m ev_pipeline data/video.mp4 --variant A --temporal tcn --json output/video.jsonl
+```
+
+Add `--no-display` for headless processing, `--realtime` to match the source frame rate, or `--max-frames N`
+to check a short segment.
+
+<details>
+<summary>Run in Docker</summary>
+
+Put videos in `data/`. Results go to `output/`.
+
+```bash
+# Headless on Linux or Windows
 docker compose run --rm pipeline data/video.mp4 --no-display
-Z oknem podglądu na Windows (Docker Desktop z WSL2/WSLg):
 
+# Preview on Windows with Docker Desktop, WSL2 and WSLg
 docker compose -f docker-compose.yml -f docker/compose.windows-gui.yml run --rm pipeline data/video.mp4
-Z oknem podglądu na Linuksie: najpierw xhost +local:docker, potem:
 
+# Preview on Linux with X11
+xhost +local:docker
 docker compose -f docker-compose.yml -f docker/compose.linux-gui.yml run --rm pipeline data/video.mp4
+```
 
-## Edge architecture (branch `feature/edge-pipeline`)
+</details>
 
-Goal: detect **emergency vehicles with active lights** and return per frame
+## Default model and latest benchmark
+
+The desktop app and CLI variant A with TCN use the 16-sample `tcn_lab` and the fine-tuned YOLO11n vehicle detector.
+The [default preset](ev_pipeline/variants.py) uses a score threshold of 0.45, one score at or above the threshold,
+12 scores below it to clear an alarm, and a minimum of four temporal updates per track. Directories with only
+the original TCN files fall back to `tcn`.
+
+The 1 December 2026 run evaluated `tcn_lab` with 39 manual clip labels. Both models used the same vehicle detector.
+Each configuration was tuned on valid, so the baseline in this table has its own alarm settings.
+
+| Test metric | Baseline `tcn` | Candidate `tcn_lab` |
+|---|---:|---:|
+| Positive clips with an alarm | 22/30 | 23/30 |
+| Median time to first alarm | 1.21 s | 1.60 s |
+| Lights-off clips with a false alarm | 1/2 | 1/2 |
+| Median processing throughput on CPU | 42 FPS | 48 FPS |
+
+Time to first alarm is measured from the beginning of each detected clip. It includes the time before the
+vehicle is tracked and the time needed to gather enough evidence. FPS measures processing throughput.
+
+The deployed model is available as `models/temporal_tcn_lab.pt` and `models/temporal_tcn_lab.xml` / `.bin`.
+To benchmark it with the settings from the run, use the command below with the same labels CSV.
+
+```bash
+.venv/bin/python -m training.evaluate_e2e --data ../dataset_ujednolicony --variants none \
+  --custom tcn_lab:tcn_lab:yolo11n_vehicle_ft_int8_openvino_model/yolo11n_vehicle_ft.xml:0.45:1:12:4 \
+  --out reports/tcn_lab_eval.json
+```
+
+### Where the alarm latency comes from
+
+The temporal model starts scoring a track after 8 samples. In the 1 December validation recordings,
+the tracks that raised the first alarm waited a median of 0.56 s from first appearing in the recorded
+track output to their first score. Some slower clips also waited several seconds for a track or
+for its score to reach the threshold.
+
+Replaying the recorded validation scores at threshold 0.44 instead of 0.45 reduced the median
+from 1.60 s to 1.13 s and detected the same 20 of 27 positive clips. Ordinary-traffic clips with
+a false alarm increased from 1 of 11 to 2 of 11. Reducing the minimum from four updates to two
+at threshold 0.45 kept the 1.60 s median and raised ordinary-traffic false alarms to 4 of 11.
+
+For a faster model, compare starting inference after six samples versus eight, and compare the current
+sampling rate with a higher one. Train with the same window and sampling policy used at inference.
+On valid, measure median and p90 from the first visible active lights, report missed detections separately,
+and track false alarms on ordinary traffic and vehicles with lights off. The first visible light timestamp
+would distinguish capture delay from tracking and decision delay.
+
+## Label clips, train and evaluate
+
+This workflow uses the sibling `dataset_ujednolicony/` directory and the repo’s `.venv`.
+
+1. Open the labelling window.
+
+   ```bash
+   .venv/bin/python -m training.label_lights --data ../dataset_ujednolicony --splits test valid
+   ```
+
+   Use **1–4** for lights on, lights off, mixed, or unclear. **S** changes speed, **Space** pauses,
+   **←/→** step through paused video, **Backspace** goes back, and **N** skips a clip. Labels save
+   immediately to `labels/light_state_long.csv`. By default, the list omits clips already marked
+   `active` in the dataset manifest.
+
+2. Install the systemd user service once, then click **Uruchom douczanie i testy** in the labelling
+   window or start the service from the terminal.
+
+   ```bash
+   scripts/systemd/install.sh
+   systemctl --user start --no-block lamki-quality
+   ```
+
+3. Check progress or open the latest report.
+
+   ```bash
+   systemctl --user status lamki-quality
+   journalctl --user -u lamki-quality -f
+   ```
+
+   The service builds temporal windows, trains the TCN on train, exports it to OpenVINO, tunes the decision
+   settings on valid and evaluates both models on test. New weights are exported as
+   `models/temporal_tcn_lab_candidate.*`. The app continues to use the deployed `tcn_lab` until a new
+   model is promoted. An `active` label makes a clip positive. An
+   `inactive` label places it in the lights-off group, where any alarm is a false alarm.
+   Results go to `reports/runs/<timestamp>/summary.md`, with metrics in `result.json` and logs in
+   `run.log` and `steps.log`. The directory is local to each run.
+
+To check the workflow with one training epoch and shorter evaluation, run
+`.venv/bin/python -m training.quality_run --smoke` from the repository root.
+
+## Pipeline architecture
+
+The pipeline returns one record per frame.
 
 ```json
 {"emergency_active": true,
- "vehicles": [{"confidence": 0.97, "box_2d": [x_min, y_min, x_max, y_max],
-               "lightbar_box_2d": [x_min, y_min, x_max, y_max]}]}
+ "vehicles": [{"confidence": 0.97, "box_2d": [100, 120, 400, 320],
+               "lightbar_box_2d": [170, 120, 230, 135]}]}
 ```
 
 `box_2d` is the vehicle, `lightbar_box_2d` the separate box of its lights.
 
-Methods (all selectable with `--variant`; the desktop GUI runs one fixed method):
+Available methods
 
 | Method | Pipeline |
 |---|---|
@@ -36,38 +142,18 @@ Methods (all selectable with `--variant`; the desktop GUI runs one fixed method)
 | **B** (`--variant B`, `B-fusion`, `B-noprior`) | YOLO11n every 3rd frame → ByteTrack + extrapolation → rolling-median photometry (10 features, blown-out ring hue) → T1/T2/T3 cascade → logistic regression (+ DINOv2-S PCA-32 prior capped at ±0.15) → asymmetric hysteresis + gates; thresholds from `configs/default.yaml` of branch `luck` |
 | **K** (`src/evd`, branch `test`) | YOLO26s + ByteTrack → rule-based flash analysis → DINOv2-S/CLIP type classifier → rule-based decision |
 
-Run:
+With OpenVINO, device priority lists select the detector (`GPU,CPU` by default) and the embedding
+model (`NPU,GPU,CPU`). On systems with an Intel iGPU, `--hw-decode` and `--encoder qsv`
+enable hardware decoding and encoding. The desktop app saves a JSON report alongside the annotated
+video under `output/app/`.
 
-```bash
-python -m ev_pipeline video.mp4 --variant A --temporal tcn --json output/video.jsonl
-python -m src.evd.app        # desktop GUI (RESCUE LENS): add video -> analysis -> results
-EVD_METHOD="B: photometric cascade" python -m src.evd.app   # or --method; default "A: CNN + TCN"
-```
+Scripts for dataset assembly, training, OpenVINO export and evaluation are in [training/](training/).
+Most weights are in [models/](models/). To regenerate the large CLIP vision weights, use
+[`training/export_openvino.py`](training/export_openvino.py).
 
-Variant A with the TCN (the GUI default and `--variant A --temporal tcn`) uses the tuned preset `TUNED_A` from
-`ev_pipeline/variants.py`: the fine-tuned single-class vehicle detector
-(`models/yolo11n_vehicle_ft_int8_openvino_model`) and the track decision threshold 0.90, attack 4, release 8,
-minimum 6 temporal updates (chosen on valid, see "Quality improvements" below). `--threshold` overrides the
-threshold; GRU and variant B keep the COCO detector and their previous settings.
+## Earlier evaluations
 
-The GUI follows the Figma redesign (light and dark theme): upload screen, progress screen and a results
-screen with a player (vehicle and light-bar boxes), a detection timeline and one card per emergency
-vehicle with two independent assessments, vehicle type and light state (active / inactive / cannot be
-assessed). A JSON report (`output/app/<video>_report.json`) is written next to the annotated video.
-
-Devices are chosen by OpenVINO priority lists (`--detector-device GPU,CPU`, `--embed-device NPU,GPU,CPU`) with a
-compile cache; VA-API decoding (`--hw-decode`) and `h264_qsv` encoding (`--encoder qsv`) are used when an Intel iGPU is present.
-
-Training and evaluation scripts are in `training/` (crops, tracks, student distillation, temporal models,
-cascade calibration, OpenVINO export, offline and end-to-end comparison). Train/valid/test follow the dataset
-split (`podzial`): weights are fitted on train, epochs/hyper-parameters/thresholds are chosen on valid, test is
-used only for the final numbers in `reports/`. Weights are committed in `models/` (except
-`models/clip_vision_ov/model.bin`, 175 MB, above the GitHub file limit; re-export it with `training/export_openvino.py`).
-
-## Comparison so far
-
-Full tables: [`reports/SUMMARY.md`](reports/SUMMARY.md). All numbers on the **test** split (fitted on train,
-chosen on valid).
+Full tables: [`reports/SUMMARY.md`](reports/SUMMARY.md). The test tables below use the original clip labels. The final section covers model selection on valid.
 
 ### End-to-end on test videos (OpenVINO, CPU)
 
@@ -75,39 +161,12 @@ chosen on valid).
 
 | Method | Clip recall | Neg. clips with false alarm | False alarms / min | Median time to alarm [s] | Localisation recall (IoU≥0.3) | FPS 1280x720 |
 |---|---|---|---|---|---|---|
-| **A-tcn** (GUI default) | **11/13** | 2/12 | 0.90 | 1.53 | **0.53** | 43 |
+| **A-tcn** (earlier baseline) | **11/13** | 2/12 | 0.90 | 1.53 | **0.53** | 43 |
 | A-gru | 10/13 | **1/12** | **0.60** | **1.23** | 0.52 | 49 |
 | B | 7/13 | 5/12 | 6.30 | 1.40 | 0.27 | 72 |
 | B-fusion | 9/13 | 3/12 | 4.20 | 1.84 | 0.35 | 71 |
 | B-noprior | 7/13 | 7/12 | 6.90 | 1.40 | 0.27 | — |
 | K | 10/13 | 8/12 | 3.60 | 2.05 | 0.24 | 14 |
-
-### Labelling the light state of long clips
-
-Only 13 of the 33 long test clips carry `sygnaly_pojazdu=active`; the rest are `unknown`, and no clip in valid / test
-shows an emergency vehicle with its lights off. `training/label_lights.py` plays these clips in a loop and stores one
-label per clip (`active`, `inactive`, `mixed`, `unclear`) in `labels/light_state_long.csv` (keys 1-4, Space pause,
-S speed, Backspace back, N skip; resumable):
-
-```bash
-python -m training.label_lights --data ../dataset_ujednolicony --splits test valid
-```
-
-The whole retrain / tune / test chain runs unattended as a systemd **user** service (no root):
-
-```bash
-scripts/systemd/install.sh                      # once: installs ~/.config/systemd/user/lamki-quality.service
-systemctl --user start --no-block lamki-quality  # or the button "Uruchom douczanie i testy" in the labelling tool
-journalctl --user -u lamki-quality -f            # progress
-```
-
-`training/quality_run.py` assembles 16-frame windows with the manual labels, trains a TCN (E4 recipe), exports it
-(`models/temporal_tcn_lab.xml`), tunes threshold / hysteresis on valid for the current preset and the new model,
-evaluates both once on test and writes `reports/runs/<timestamp>/summary.md`. It never changes the pipeline
-defaults or commits; switching `TUNED_A` is a manual decision. `--smoke` checks the chain in a few minutes.
-
-`training/evaluate_e2e.py` and `training/tune_decision.py` read this file: `active` clips become positives and
-`inactive` clips a separate group in which every alarm is a false alarm.
 
 ### Quality improvements: before / after on test
 
@@ -116,7 +175,7 @@ test (`training/evaluate_e2e.py --custom ...`, report `reports/e2e_quality.json`
 
 | Configuration | Detector | Temporal | Thr / attack / release / min updates | Clip recall | Neg. clips with false alarm | False alarms / min | Median time to alarm [s] | Localisation recall | FPS |
 |---|---|---|---|---|---|---|---|---|---|
-| old (current A-tcn) | YOLO11n COCO | TCN 16 | 0.87 / 2 / 5 / 1 | 11/13 | 2/12 | 0.90 | 1.53 | 0.53 | 44 |
+| old A-tcn | YOLO11n COCO | TCN 16 | 0.87 / 2 / 5 / 1 | 11/13 | 2/12 | 0.90 | 1.53 | 0.53 | 44 |
 | old, tuned decision | YOLO11n COCO | TCN 16 | 0.90 / 2 / 3 / 1 | 10/13 | 1/12 | 0.60 | **1.23** | 0.53 | 50 |
 | new detector | **YOLO11n fine-tuned** | TCN 16 | 0.90 / 4 / 8 / 6 | **13/13** | 1/12 | 0.60 | 1.53 | **0.60** | 46 |
 | **new detector + TCN 32** (best on valid) | **YOLO11n fine-tuned** | **TCN 32 (E4)** | 0.40 / 1 / 5 / 2 | 12/13 | **0/12** | **0.00** | 1.40 | 0.57 | 49 |

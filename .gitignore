@@ -27,6 +27,9 @@ models/student_last.pt
 *.mp4
 *.errors.txt
 
+# Local model candidates from training/quality_run.py
+models/temporal_tcn_lab_candidate.*
+
 # Smoke runs of training/quality_run.py
 reports/runs/*_smoke/
 models/*_smoke.*
