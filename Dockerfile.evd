@@ -13,11 +13,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-# CPU-only torch + torchvision from the SAME index (mismatched builds fail with "torchvision::nms does not exist")
-RUN python3 -m pip install --break-system-packages torch torchvision --index-url https://download.pytorch.org/whl/cpu
+# uv installs from pyproject.toml + uv.lock. The `cpu` extra pins torch and
+# torchvision to the same CPU index (mismatched builds fail with
+# "torchvision::nms does not exist").
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 
-COPY requirements.txt .
-RUN python3 -m pip install --break-system-packages -r requirements.txt
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --extra cpu
+ENV PATH="/app/.venv/bin:$PATH"
 
 # X11/Qt libraries and fonts for the desktop app (WSLg on Windows / X11 on Linux)
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -30,7 +33,6 @@ ENV QT_X11_NO_MITSHM=1
 
 COPY ev_pipeline ./ev_pipeline
 COPY src ./src
-COPY ev_pipeline ./ev_pipeline
 
 # models, videos and outputs are mounted as volumes (docker-compose.yml)
-CMD ["python3", "-m", "src.evd.app"]
+CMD ["python", "-m", "src.evd.app"]

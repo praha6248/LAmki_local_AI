@@ -1,162 +1,256 @@
 # LAmki – RESCUE LENS
 
-LAmki analizuje nagrania drogowe i zgłasza dwa osobne alarmy: **pojazd uprzywilejowany**
-i **włączone światła ostrzegawcze**. Aplikacja i CLI używają wariantu **A z modelem tcn_lab**.
+LAmki analizuje nagrania drogowe i wykrywa **pojazdy uprzywilejowane na
+sygnale**. Wykrycie jest prawdziwe dopiero wtedy, gdy spełnione są **oba**
+warunki naraz: rozpoznano *pojazd* uprzywilejowany **oraz** wykryto na nim *włączoną belkę świetlną*. Sam pojazd bez
+świateł nie jest zdarzeniem, podobnie jak migające światło bez pojazdu pod nim.
 
-## Uruchomienie
+Oba warunki liczone są osobno, jako dwa niezależne alarmy, więc widać, którego
+brakuje. Aplikacja okienkowa i CLI używają wariantu A z modelem `tcn_lab`.
 
-Z katalogu repozytorium, w środowisku z zależnościami z `requirements.txt`:
+Zakres: wyłącznie samochody na sygnale.
+
+## Szybki start
+
+Wymagany Python >= 3.11 (< 3.14). Zależności są zadeklarowane w
+[`pyproject.toml`](pyproject.toml) i zablokowane w `uv.lock`:
 
 ```bash
-python -m src.evd.app
-python -m ev_pipeline data/video.mp4 --no-display --json output/video.jsonl
+uv sync --extra cpu                  # runtime: pipeline + aplikacja (wheele torcha CPU)
+uv sync --extra cpu --extra dev      # runtime + pytest
+uv sync --extra cuda --extra train   # stack treningowy (wheele torcha CUDA 12.8)
+```
 
-# Intel DL Streamer backend (GStreamer + OpenVINO C++ elements, same decision logic)
+`cpu` / `cuda` wybierają **wyłącznie wariant wheela torcha** — inferencja zawsze
+idzie przez OpenVINO, więc na sprzęcie Intela właściwy jest `--extra cpu`, nawet
+gdy używasz NPU i iGPU. Oba extras są zadeklarowane jako wykluczające się;
+wybierz dokładnie jeden.
+
+```bash
+python -m src.evd.app                                    # aplikacja okienkowa
+python -m ev_pipeline data/video.mp4 --no-display --json output/video.jsonl   # bez apki
+
+# backend Intel DL Streamer (GStreamer + elementy C++ OpenVINO, ta sama logika decyzji)
 python -m ev_pipeline data/video.mp4 --backend dlstreamer --zero-copy --no-display --json output/video.jsonl
 python -m ev_pipeline data/video.mp4 --backend dlstreamer --zero-copy --print-gst-pipeline
 ```
 
-Aplikacja zapisuje wyniki w `output/app/`. CLI zapisuje je domyślnie w `output/`.
-Do szybkiej próby dodaj `--max-frames 120`. Opcja `--no-video` zapisuje sam raport,
+Aplikacja zapisuje wyniki w `output/app/`, CLI domyślnie w `output/`. Do szybkiej
+próby dodaj `--max-frames 120`. Opcja `--no-video` zapisuje sam raport,
 a `--realtime` utrzymuje tempo nagrania przy podglądzie.
 
-<details>
-<summary>Uruchomienie w Dockerze</summary>
+## Sprzęt i urządzenia OpenVINO
 
-Skopiuj nagranie do `data/`:
+Cała inferencja idzie przez OpenVINO, który wybiera pierwsze urządzenie z listy
+priorytetów akceptujące dany model
+([`ev_pipeline/ov_runtime.py`](ev_pipeline/ov_runtime.py)):
 
-```bash
-docker compose run --rm pipeline data/video.mp4 --no-display
+| Etap | Flaga | Domyślnie |
+|---|---|---|
+| Detektor pojazdów | `--detector-device` | `GPU,CPU` |
+| Embedder cropów | `--embed-device` | `NPU,GPU,CPU` |
 
-# Intel DL Streamer container (VA-API zero-copy on Intel iGPU / NPU)
-docker compose -f docker-compose.dlstreamer.yml run --rm dlstreamer \
-  data/video.mp4 --backend dlstreamer --zero-copy --no-display --json output/video.jsonl
+Detekcja na iGPU i embeddingi na NPU.
+Dwóch rzeczy po stronie hosta nie załatwia instalacja pakietów Pythona:
+
+* **NPU** — sterownik jądra `intel_vpu`, udostępniający `/dev/accel/accel0`;
+* **iGPU** — compute runtime Intela (Level Zero / OpenCL), udostępniający `/dev/dri`.
+
+Ustaw `CACHE_DIR` dla OpenVINO: bez niego NPU rekompiluje każdy model przy
+każdym starcie, co dominuje czas uruchomienia.
+
+## Architektura
+
+```mermaid
+flowchart TD
+    SRC["Wejście: MP4 lub RTSP<br/><code>video_io.VideoSource</code>"]
+
+    subgraph PY["Backend python"]
+        direction TB
+        DET["<b>YoloDetector</b><br/><code>yolo11n_vehicle_ft</code> INT8<br/>OpenVINO: GPU,CPU"]
+        TRK["<b>VehicleTracker</b> — ByteTrack<br/><code>tracking.py</code>"]
+        EMB["<b>StudentEmbedder</b><br/><code>student_int8</code><br/>OpenVINO: NPU,GPU,CPU"]
+        FLS["<b>FlashAnalyzer</b> — cechy migania<br/><code>flash.py</code>"]
+        LMP["<b>Detektor belki</b><br/><code>lamp_int8</code> na ROI dachu"]
+        DET --> TRK
+        TRK --> EMB
+        TRK --> FLS
+        TRK --> LMP
+    end
+
+    subgraph DLS["Backend dlstreamer — GStreamer, C++"]
+        direction TB
+        GVD["<b>gvadetect</b><br/>te same wagi, VA-API"]
+        GVT["<b>gvatrack</b><br/>short-term-imageless"]
+        GVC["<b>gvaclassify</b><br/>crop i batching na NPU"]
+        GVD --> GVT
+        GVT --> GVC
+    end
+
+    TCN["<b>TCN</b> <code>temporal_tcn_lab</code><br/>okno 16 próbek, 15 Hz, start po 8"]
+    DEC["<b>Moduł decyzyjny</b> — histereza, okluzje<br/><code>EmbeddingTemporalDetector</code> / <code>TrackTemporalDecider</code>"]
+    AND{"pojazd <b>AND</b> belka<br/>na tym samym śladzie"}
+
+    OUT1["Podgląd i MP4<br/><code>annotate_frame</code>, <code>VideoSink</code>"]
+    OUT2["Telemetria JSONL<br/><code>JsonMetadataWriter</code>, <code>gvametapublish</code>"]
+    OUT3["Aplikacja RESCUE LENS<br/><code>src/evd/app.py</code> + raport"]
+
+    SRC --> DET
+    SRC --> GVD
+    EMB --> TCN
+    FLS --> TCN
+    LMP --> TCN
+    GVC --> TCN
+    TCN --> DEC
+    DEC --> AND
+    AND --> OUT1
+    AND --> OUT2
+    AND --> OUT3
 ```
 
-Na Linuksie aplikację okienkową można uruchomić przez X11:
-
-```bash
-xhost +local:docker
-docker compose -f docker-compose.evd.yml -f docker-compose.gui-linux.yml run --rm evd
-```
-
-Na Windows do uruchomienia aplikacji służą `scripts/run_app.bat` i `scripts/run_app_docker.bat`.
-Wariant Docker wymaga Docker Desktop z WSLg.
-
-</details>
+Oba backendy współdzielą wagi OpenVINO IR i ten sam zestaw reguł decyzyjnych
+(`ev_pipeline/decider.py`), co pokrywa test parzystości. Różnią się tym, gdzie
+wykonują pracę: backend `python` trzyma klatki w RAM CPU, a backend
+`dlstreamer` schodzi do elementów C++ i z `--zero-copy` nie wychodzi z pamięci
+iGPU.
 
 ## Jak działa wariant A
 
 1. YOLO11n INT8 wykrywa pojazdy. ByteTrack utrzymuje ich ślady między klatkami.
-2. Dla każdego śladu pipeline pobiera cechy obrazu i migania z docelową częstotliwością 15 próbek/s.
-   TCN zaczyna ocenę po 8 próbkach i korzysta z okna do 16 próbek.
-3. Alarm **pojazdu uprzywilejowanego** może się włączyć od pierwszej oceny typu wynoszącej co najmniej 0,85.
-   Alarm **włączonych świateł** ma własny próg 0,55 i czeka na co najmniej 4 oceny TCN dla danego śladu.
-   Każdy alarm wygasa po 12 kolejnych ocenach poniżej jego progu albo po zniknięciu śladu.
-4. W GUI ramka i nazwa typu pojazdu pojawiają się tylko przy aktywnym alarmie pojazdu i bieżącej ocenie
-   co najmniej 0,85. Alarm świateł ma własny wiersz na osi czasu i działa także wtedy, gdy podgląd nie rysuje ramki.
+2. Dla każdego śladu pipeline pobiera cechy obrazu i migania z docelową
+   częstotliwością 15 próbek/s. TCN zaczyna ocenę po 8 próbkach i korzysta
+   z okna do 16 próbek.
+3. Alarm **pojazdu uprzywilejowanego** może się włączyć od pierwszej oceny typu
+   wynoszącej co najmniej 0,85. Alarm **włączonych świateł** ma własny próg 0,55
+   i czeka na co najmniej 4 oceny TCN dla danego śladu. Każdy alarm wygasa po
+   12 kolejnych ocenach poniżej jego progu albo po zniknięciu śladu.
+4. W GUI ramka i nazwa typu pojazdu pojawiają się tylko przy aktywnym alarmie
+   pojazdu i bieżącej ocenie co najmniej 0,85. Alarm świateł ma własny wiersz
+   na osi czasu i działa także wtedy, gdy podgląd nie rysuje ramki.
 
-Raport klatkowy zawiera pola `emergency_vehicle_detected` i `warning_lights_detected`.
-Pole `emergency_active` nadal oznacza alarm łączny używany przez wcześniejsze integracje.
-Raport z aplikacji podaje pierwszy moment i przedziały każdego z dwóch osobnych alarmów.
+## Modele
+
+| Plik w `models/` | Rola | Typowe urządzenie |
+|---|---|---|
+| `yolo11n_vehicle_ft_int8_openvino_model/yolo11n_vehicle_ft.xml` | detektor pojazdów (YOLO11n, INT8) | iGPU |
+| `student_int8.xml` | embedder cropów (destylowany student, INT8) | NPU |
+| `temporal_tcn_lab.xml` | TCN na oknie 16 próbek | CPU / NPU |
+| `lamp_int8_openvino_model/best.xml` | detektor lamp na ROI dachu | iGPU / CPU |
+
+Ścieżki są rozwiązywane w [`ev_pipeline/variants.py`](ev_pipeline/variants.py).
+ROI dachu podawane detektorowi lamp to górne 70 % ramki pojazdu powiększone
+o 15 % (`EmbeddingTemporalDetector._lamp_box`).
+
+## Dotrenowanie detektorów YOLO
+
+Oba detektory startują z gotowych wag YOLO11n (COCO) i są dotrenowywane na
+dodatkowym zbiorze zebranym pod to zadanie — model nie uczy się od zera, tylko
+dostraja już posiadaną wiedzę o wyglądzie pojazdów do naszej domeny.
+
+| Model | Dodatkowy zbiór | Skrypty |
+|---|---|---|
+| detektor pojazdów | zbiory publiczne (EVdet, BDD100K) sprowadzone do jednej klasy `vehicle` plus oznaczone klatki własnych nagrań | [`training/build_det_dataset.py`](training/build_det_dataset.py) |
+| detektor lamp | ręcznie oznaczone lampy z nagrań, zbiór Roboflow i klipy syntetyczne z CARLA, wycięte do ROI dachu | [`training/build_lamp_carla.py`](training/build_lamp_carla.py), [`training/train_lamp_detector.py`](training/train_lamp_detector.py) |
+
+
+Gotowe wagi (`best.pt`) są walidowane na wydzielonych podziałach, a następnie
+eksportowane do OpenVINO INT8 ([`training/export_openvino.py`](training/export_openvino.py)),
+czyli do formatu używanego w pipeline.
 
 ## Wyniki walidacji
 
-| Alarm na valid | Wykryte klipy | Mediana od początku klipu | Fałszywe alarmy |
-|---|---:|---:|---|
-| Pojazd, próg 0,85 | 25/30 | 0,93 s | 3/11 w zwykłym ruchu |
-| Światła, próg 0,55 | 18/27 | 1,97 s | 0/11 w zwykłym ruchu, 1/3 przy wyłączonych światłach |
+...
 
-Czasy obejmują okres od początku klipu do alarmu, w tym pojawienie się i śledzenie pojazdu.
-Przyspieszenie zbierania próbek zwiększyło liczbę fałszywych alarmów w teście alarmu łącznego,
-więc ustawienia domyślne pozostają przy 8 próbkach i 15 próbkach/s.
-Progi osobnych alarmów dobrano na zbiorze `valid`.
+## Zbiór danych
 
-## Etykietowanie, trening i ewaluacja
+Całe grupy z jednego źródła mają wspólny podział, również między krótkim
+i długim zestawem wideo, więc walidacja na długich klipach nie przecieka
+materiałem treningowym. Etykiety pojazdu i lampy łączy ścieżka `mp4` oraz
+lokalny znacznik PTS `timestamp_s`; ramki `xyxy_norm` używają kolejności
+`[x_min, y_min, x_max, y_max]` znormalizowanej do 0–1. W rozszerzonych plikach
+JSONL `quality=tracking_fb` oznacza ramki propagowane przez śledzenie od
+pozycji oznaczonej ręcznie, a nie narysowane ręcznie.
 
-Zbiór `dataset_ujednolicony/` znajduje się obok repozytorium. Skrypty używają projektowego `.venv`
-z zależnościami z `requirements-train.txt`.
+## Syntetyczne klipy CARLA
 
-1. Uruchom narzędzie do etykiet.
+Zbiór realny rozszerza materiał syntetyczny z symulatora **CARLA**.
 
-## Intel DL Streamer backend
+Rozszerzenie wchodzi w trzech miejscach: [`training/build_lamp_carla.py`](training/build_lamp_carla.py)
+dokłada ROI dachu do treningu detektora belki,
+[`training/build_sequences.py`](training/build_sequences.py) dokłada okna jako
+źródło `carla`, a [`training/evaluate_carla.py`](training/evaluate_carla.py)
+daje osobny tor ewaluacji per grupa pokrycia i per pogoda. Klipy, w których
+jednostki lamp widać na mniej niż 20 % klatek ze włączonymi światłami
+(`CARLA_MIN_BEACON`), trafiają do grupy `on_weak_beacon` i są wyłączone
+z recall.
 
-This branch adds a parallel **Intel DL Streamer** execution engine (`--backend dlstreamer`) alongside the existing Python/OpenCV pipeline (`--backend python`, still the default), sharing one stateful temporal decision module ([`ev_pipeline/decider.py`](ev_pipeline/decider.py)).
+Klipy z CARLA wchodzą do treningu wyłącznie przez split `train`, **wybór modelu
+odbywa się na realnym `valid`**, a wyniki syntetyczne raportuje się zawsze
+osobno od realnych — domena jest inna.
 
-### What is preserved vs. offloaded to C++ GStreamer
+## Docker
 
-| Workflow stage | `--backend python` (existing) | `--backend dlstreamer` (added) |
+Trzy niezależne stacki:
+
+| Stack | Plik compose | Dockerfile | Serwis | Przeznaczenie |
+|---|---|---|---|---|
+| CLI pipeline | `docker-compose.yml` | `Dockerfile` (python:3.12-slim) | `pipeline` | przebiegi bez GUI |
+| Aplikacja | `docker-compose.evd.yml` | `Dockerfile.evd` (openvino/ubuntu24_dev) | `evd` | okno RESCUE LENS |
+| DL Streamer | `docker-compose.dlstreamer.yml` | `Dockerfile.dlstreamer` (intel/dlstreamer) | `dlstreamer` | zero-copy VA-API |
+
+```bash
+docker compose run --rm pipeline data/video.mp4 --no-display
+
+docker compose -f docker-compose.dlstreamer.yml run --rm dlstreamer \
+  data/video.mp4 --backend dlstreamer --zero-copy --no-display --json output/video.jsonl
+```
+
+Stack `evd` składa się z plików nakładkowych — jeden daje dostęp do urządzeń,
+drugi okno:
+
+| Nakładka | Co dodaje |
+|---|---|
+| `docker-compose.linux.yml` | `/dev/dri` + `/dev/accel` (native Linux) |
+| `docker-compose.wsl.yml` | `/dev/dxg` + `/usr/lib/wsl` (NPU nie jest widoczne w WSL2) |
+| `docker-compose.gui-linux.yml` | gniazdo X11; wcześniej uruchom `xhost +local:docker` |
+| `docker-compose.gui-windows.yml` | gniazda WSLg (Docker Desktop) |
+
+```bash
+xhost +local:docker
+docker compose -f docker-compose.evd.yml -f docker-compose.linux.yml -f docker-compose.gui-linux.yml run --rm evd
+```
+
+Na Windows aplikację uruchamiają `scripts/run_app.bat` i
+`scripts/run_app_docker.bat`; wariant Docker wymaga Docker Desktop z WSLg.
+
+## Backend Intel DL Streamer
+
+`--backend dlstreamer` to równoległy silnik wykonawczy obok pipeline'u
+Python/OpenCV (`--backend python`, nadal domyślny). Oba współdzielą jeden
+stanowy moduł decyzyjny, [`ev_pipeline/decider.py`](ev_pipeline/decider.py).
+
+### Użyte technologie i modele
+
+| Etap | `--backend python` | `--backend dlstreamer` |
 |---|---|---|
-| Labelling, training & `lamki-quality` ([`training/`](training/)) | Used directly | **Unchanged (100 % reused)** — newly exported `.xml` weights work immediately |
-| OpenVINO IR weights ([`models/`](models/)) | `yolo11n_vehicle_ft.xml`, `student_int8.xml`, `temporal_tcn_lab.xml` | **Same `.xml` / `.bin` weights** + [`dlstreamer/model_proc/`](dlstreamer/model_proc/) JSON descriptors (dynamic `[1..32]` student copy generated automatically for CPU/GPU) |
-| Decode & colour conversion | OpenCV `VideoCapture` -> BGR NumPy in CPU RAM | `decodebin3 ! vapostproc ! video/x-raw(memory:VASurface)` (**zero-copy on iGPU**) |
-| Vehicle detection & NMS | `YoloDetector` + `cv2.dnn.NMSBoxes` in Python | **`gvadetect`** (`yolo_v8` C++ parser, `vaapi-surface-sharing` on `GPU`) |
-| Multi-object tracking | `BYTETracker` (`ultralytics`) in Python | **`gvatrack`** (`short-term-imageless` in C++) |
-| Crop resize & embedding | `letterbox_batch` + static batch 8 in Python | **`gvaclassify`** (`inference-region=roi-list`, hardware crop + batching on `NPU`/`GPU`) |
-| 16-frame window, TCN, hysteresis & light-bar hull | `EmbeddingTemporalDetector` (`buffer_ttl_s=1.0`) | **`TrackTemporalDecider` with the same rules (parity test)** called inside **`gvapython`** ([`ev_pipeline/dlstreamer/gva_temporal.py`](ev_pipeline/dlstreamer/gva_temporal.py)) |
-| Overlay, MP4 encode & telemetry | `annotate_frame` + `VideoSink` / `JsonMetadataWriter` | **`gvawatermark ! vah264enc`**, `JsonMetadataWriter` and **`gvametapublish`** (MQTT / Kafka) |
-| RESCUE LENS desktop GUI ([`src/evd/app.py`](src/evd/app.py)) | `GuiPipeline` (`--backend python`) | **Unchanged** (standalone [`Dockerfile.evd`](Dockerfile.evd) also fixed to copy `ev_pipeline`) |
+| Etykietowanie, trening i `lamki-quality` ([`training/`](training/)) | używane bezpośrednio | **bez zmian (100 % reużycia)** — nowo wyeksportowane wagi `.xml` działają od razu |
+| Wagi OpenVINO IR ([`models/`](models/)) | jak w sekcji [Modele](#modele) | **te same pliki `.xml` / `.bin`** + deskryptory JSON [`dlstreamer/model_proc/`](dlstreamer/model_proc/) (dynamiczna kopia studenta `[1..32]` generowana automatycznie dla CPU/GPU) |
+| Dekodowanie i konwersja barw | OpenCV `VideoCapture` → BGR NumPy w RAM CPU | `decodebin3 ! vapostproc ! video/x-raw(memory:VASurface)` (**zero-copy na iGPU**) |
+| Detekcja pojazdów i NMS | `YoloDetector` + `cv2.dnn.NMSBoxes` w Pythonie | **`gvadetect`** (parser `yolo_v8` w C++, `vaapi-surface-sharing` na `GPU`) |
+| Śledzenie wielu obiektów | `BYTETracker` (`ultralytics`) w Pythonie | **`gvatrack`** (`short-term-imageless` w C++) |
+| Skalowanie cropów i embedding | `letterbox_batch` + statyczny batch 8 w Pythonie | **`gvaclassify`** (`inference-region=roi-list`, sprzętowy crop i batching na `NPU`/`GPU`) |
+| Okno 16 próbek, TCN, histereza i otoczka belki | `EmbeddingTemporalDetector` (`buffer_ttl_s=1.0`) | **`TrackTemporalDecider`**, te same reguły, wołany w **`gvapython`** ([`ev_pipeline/dlstreamer/gva_temporal.py`](ev_pipeline/dlstreamer/gva_temporal.py)) |
+| Overlay, kodowanie MP4 i telemetria | `annotate_frame` + `VideoSink` / `JsonMetadataWriter` | **`gvawatermark ! vah264enc`**, `JsonMetadataWriter` i **`gvametapublish`** (MQTT / Kafka) |
+| Aplikacja okienkowa ([`src/evd/app.py`](src/evd/app.py)) | `GuiPipeline` (`--backend python`) | bez zmian |
 
-### Generated GStreamer topology (`--zero-copy`)
+## Struktura repozytorium
 
-```text
-filesrc / urisourcebin ! decodebin3 ! vapostproc ! video/x-raw(memory:VASurface)
-  ! gvadetect   model=yolo11n_vehicle_ft.xml model-proc=yolo11n_vehicle_ft.json device=GPU pre-process-backend=vaapi-surface-sharing
-  ! gvatrack    tracking-type=short-term-imageless
-  ! gvaclassify model=student_int8.xml model-proc=student_embed.json device=NPU inference-region=roi-list reclassify-interval=2 batch-size=8 pre-process-backend=vaapi-surface-sharing
-  ! gvapython   module=ev_pipeline/dlstreamer/gva_temporal.py class=GvaTemporalDecider
-  ! gvametaconvert ! gvametapublish method=mqtt ...   (optional: --mqtt-address host:1883)
-  ! gvawatermark ! vah264enc ! h264parse ! mp4mux ! filesink
-```
-
-For multi-camera intersections, `build_multistream_gst_pipeline()` in [`ev_pipeline/dlstreamer/pipeline.py`](ev_pipeline/dlstreamer/pipeline.py) attaches `model-instance-id=lamki_yolo` and `model-instance-id=lamki_student` so $N$ RTSP feeds share one compiled detector on iGPU and one compiled student embedder on NPU.
-
-### Verification and Python-stage overhead (OpenVINO 2026.5, `1280x720`, 2 tracked vehicles)
-
-* **Decision parity:** `TrackTemporalDecider` (DL Streamer) implements the same rules as `EmbeddingTemporalDetector` (separate vehicle / warning-light alarms, occlusion retention, roof baseline); `tests/test_dlstreamer.py` checks matching per-track `score`, `updates` and active alarms within `< 1e-6` while retaining 16-frame track buffers across short 1.0 s detector dropouts (`buffer_ttl_s = 1.0`).
-* **CPU / memory mapping overhead of `GvaTemporalDecider` (`gvapython`):**
-
-| `GvaTemporalDecider` mode | Median CPU time / frame | p95 CPU time / frame | Host pixel buffer maps (`200` frames) |
-|---|---:|---:|---:|
-| Hybrid (`hsv_flash=True`, sampled at 15 Hz) | 0.63 ms | 1.78 ms | 100 / 200 (unsampled frames skipped) |
-| Zero-copy (`--zero-copy`, `VASurface` tensors only) | **0.25 ms** | **0.53 ms** | **0 / 200** (no GPU->CPU DMA readback) |
-
-## Label clips, train and evaluate
-
-This workflow uses the sibling `dataset_ujednolicony/` directory and the repo’s `.venv`.
-
-1. Open the labelling window.
-
-   ```bash
-   .venv/bin/python -m training.label_lights --data ../dataset_ujednolicony --splits test valid
-   ```
-
-   Klawisze **1–4** wybierają światła włączone, wyłączone, mieszane lub nieokreślone. **S** zmienia
-   tempo, **Spacja** zatrzymuje odtwarzanie, **←/→** przewijają klatki w pauzie, **Backspace**
-   wraca do poprzedniego klipu, a **N** pomija. Etykiety zapisują się w `labels/light_state_long.csv`.
-
-2. Na Linuksie zainstaluj usługę raz. Potem kliknij **Uruchom douczanie i testy** albo uruchom usługę
-   z terminala.
-
-   ```bash
-   scripts/systemd/install.sh
-   systemctl --user start --no-block lamki-quality
-   journalctl --user -u lamki-quality -f
-   ```
-
-3. Wyniki są w `reports/runs/<timestamp>/summary.md`. Usługa składa okna z etykietami, trenuje
-   kandydata TCN, eksportuje go do OpenVINO, stroi alarm łączny na `valid` i porównuje modele na `test`.
-   Wyszukiwanie trudnych przykładów korzysta z wdrożonego `tcn_lab`. Kandydat otrzymuje pliki
-   `models/temporal_tcn_lab_candidate.*`, a aplikacja ładuje `models/temporal_tcn_lab.*`.
-
-Szybkie sprawdzenie pełnej ścieżki, z jedną epoką:
-
-```bash
-.venv/bin/python -m training.quality_run --smoke
-```
-
-Ewaluacja alarmu łącznego dla wdrożonego modelu:
-
-```bash
-.venv/bin/python -m training.evaluate_e2e --data ../dataset_ujednolicony --out reports/tcn_lab_eval.json
-```
+| Ścieżka | Zawartość |
+|---|---|
+| [`ev_pipeline/`](ev_pipeline/) | silnik i CLI: detekcja, śledzenie, cechy migania, moduł decyzyjny, runtime OpenVINO |
+| [`ev_pipeline/dlstreamer/`](ev_pipeline/dlstreamer/) | builder topologii GStreamera i moduł decyzyjny dla `gvapython` |
+| [`src/evd/`](src/evd/) | aplikacja RESCUE LENS i generator raportów |
+| [`training/`](training/) | etykietowanie, budowa zbiorów, trening, eksport i ewaluacja |
+| [`dlstreamer/model_proc/`](dlstreamer/model_proc/) | deskryptory JSON modeli dla DL Streamera |
+| [`models/`](models/) | wagi OpenVINO IR |
+| `labels/`, `reports/`, `output/` | etykiety, raporty ewaluacji, artefakty przebiegów |

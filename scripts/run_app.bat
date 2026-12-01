@@ -1,18 +1,21 @@
 @echo off
 REM Run the desktop app natively on Windows (drag & drop works, NPU available on Core Ultra).
-REM First run: creates .venv, installs requirements (needs internet).
+REM First run: creates .venv from pyproject.toml + uv.lock via uv (needs internet).
 REM Usage: double-click, or drop an MP4 file onto this .bat
 setlocal
 cd /d "%~dp0.."
 
-if not exist .venv\Scripts\python.exe (
-  echo [setup] Creating virtual environment .venv ...
-  py -3.12 -m venv .venv 2>nul || python -m venv .venv
-  if not exist .venv\Scripts\python.exe goto fail
-  .venv\Scripts\python -m pip install --upgrade pip
-  .venv\Scripts\python -m pip install -r requirements.txt
+where uv >nul 2>nul
+if errorlevel 1 (
+  echo [setup] Installing uv ...
+  powershell -ExecutionPolicy Bypass -c "irm https://astral.sh/uv/install.ps1 | iex"
   if errorlevel 1 goto fail
+  set "PATH=%USERPROFILE%\.local\bin;%PATH%"
 )
+
+echo [setup] Syncing .venv from uv.lock ...
+uv sync --frozen --extra cpu
+if errorlevel 1 goto fail
 
 
 .venv\Scripts\python -m src.evd.app %*
