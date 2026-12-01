@@ -1,0 +1,131 @@
+{
+ "note": "proxy from cached tracks and features, not the full detector",
+ "configs": {
+  "tcn_lab_replay": {
+   "params": [
+    0.65,
+    1.0,
+    3.0,
+    1.0
+   ],
+   "valid": {
+    "clip_recall": 0.0,
+    "neg_clip_fa": 0.0,
+    "fa_events_per_min": 0.0,
+    "median_ttal_s": null,
+    "loc_recall": 0.0,
+    "n_pos": 26,
+    "n_neg": 11,
+    "inactive_fa": 0.0,
+    "n_inactive": 3
+   },
+   "test": {
+    "clip_recall": 0.0,
+    "neg_clip_fa": 0.0,
+    "fa_events_per_min": 0.0,
+    "median_ttal_s": null,
+    "loc_recall": 0.0,
+    "n_pos": 30,
+    "n_neg": 12,
+    "inactive_fa": 0.0,
+    "n_inactive": 2
+   }
+  },
+  "ensemble": {
+   "params": [
+    0.35,
+    1.0,
+    5.0,
+    4.0
+   ],
+   "valid": {
+    "clip_recall": 0.8076923076923077,
+    "neg_clip_fa": 0.2727272727272727,
+    "fa_events_per_min": 2.2386108711186585,
+    "median_ttal_s": 1.7333333333333334,
+    "loc_recall": 0.3958333333333333,
+    "n_pos": 26,
+    "n_neg": 11,
+    "inactive_fa": 0.3333333333333333,
+    "n_inactive": 3
+   },
+   "test": {
+    "clip_recall": 0.6666666666666666,
+    "neg_clip_fa": 0.08333333333333333,
+    "fa_events_per_min": 0.21050807813921255,
+    "median_ttal_s": 1.92,
+    "loc_recall": 0.4,
+    "n_pos": 30,
+    "n_neg": 12,
+    "inactive_fa": 0.5,
+    "n_inactive": 2
+   }
+  },
+  "safe_mode_lapse": {
+   "params": [
+    0.35,
+    1.0,
+    5.0,
+    4.0
+   ],
+   "u_high": 0.803,
+   "valid": {
+    "clip_recall": 0.6923076923076923,
+    "neg_clip_fa": 0.0,
+    "fa_events_per_min": 0.0,
+    "median_ttal_s": 1.9000000000000001,
+    "loc_recall": 0.375,
+    "n_pos": 26,
+    "n_neg": 11,
+    "inactive_fa": 0.3333333333333333,
+    "n_inactive": 3,
+    "caution_updates": 378
+   },
+   "test": {
+    "clip_recall": 0.5333333333333333,
+    "neg_clip_fa": 0.08333333333333333,
+    "fa_events_per_min": 0.21050807813921255,
+    "median_ttal_s": 2.134467801134468,
+    "loc_recall": 0.32727272727272727,
+    "n_pos": 30,
+    "n_neg": 12,
+    "inactive_fa": 0.5,
+    "n_inactive": 2,
+    "caution_updates": 253
+   }
+  },
+  "safe_mode_timeout_preempt": {
+   "params": [
+    0.35,
+    1.0,
+    5.0,
+    4.0
+   ],
+   "u_high": 0.803,
+   "valid": {
+    "clip_recall": 0.6923076923076923,
+    "neg_clip_fa": 0.09090909090909091,
+    "fa_events_per_min": 0.44772217422373173,
+    "median_ttal_s": 1.9000000000000001,
+    "loc_recall": 0.375,
+    "n_pos": 26,
+    "n_neg": 11,
+    "inactive_fa": 0.3333333333333333,
+    "n_inactive": 3,
+    "caution_updates": 378
+   },
+   "test": {
+    "clip_recall": 0.5333333333333333,
+    "neg_clip_fa": 0.08333333333333333,
+    "fa_events_per_min": 0.21050807813921255,
+    "median_ttal_s": 2.134467801134468,
+    "loc_recall": 0.32727272727272727,
+    "n_pos": 30,
+    "n_neg": 12,
+    "inactive_fa": 0.5,
+    "n_inactive": 2,
+    "caution_updates": 253
+   }
+  }
+ }
+}

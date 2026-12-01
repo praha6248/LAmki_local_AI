@@ -16,7 +16,7 @@ is given.
 | c1 rolling-shutter LED banding | **No-go.** Not visible in our 360p–980p H.264 clips. No feature was added. |
 | c2 flash-type classification | **Not shown to work.** The data cannot support it: 4 amber-warning tracks (train only), no turn-signal labels. The per-track flash rate is also not measurable with the current signature (correlation with ground truth −0.16). |
 | c3 uncertainty | Ensemble = tcn_lab in ranking (test AUC 0.924 vs 0.927). It is better calibrated than tcn_lab (test ECE 0.11 vs 0.27) but not better than its best member. Missed vehicles are confident misses: only 5 % of the false negatives are in the uncertain bucket. Among alarms, **ensemble disagreement does not flag false alarms** (AUROC 0.19 on test, i.e. false alarms look *more* certain); the plain distance to the threshold does better (0.73). |
-| c3 safe mode | `ev_pipeline/safe_mode.py` + tests. With the cut fixed on valid alarms, test (window level): 18 % of alarm windows go to CAUTION, catching 39 % of the false-alarm windows and delaying 13 % of the true ones. It protects against some needless preemptions, **not against missed emergency vehicles**. Not evaluated end to end. |
+| c3 safe mode | `ev_pipeline/safe_mode.py` + tests. Window level, test: 18 % of alarm windows go to CAUTION, catching 39 % of the false-alarm windows and delaying 13 % of the true ones. **Clip-level replay on test: recall 67 % → 53 % with no false alarm removed** (valid: FA 27 % → 0 %). No benefit on test; do not use it as an automatic brake on this evidence. |
 
 ---
 
@@ -299,11 +299,42 @@ source) to one controller request:
   practical value of the safe mode is turning a share of the false preemptions into a
   short all-red extension plus a confirmation request.
 
+### Clip-level replay (proxy) — `training/sim_safe_mode.py`
+
+A full end-to-end run would need OpenVINO exports of all five members and five detector
+passes. Instead, the cached tracker output and per-track features are replayed instead:
+every 15 fps track sample becomes one temporal update. The same grid and objective as
+`tune_decision search` tune the hysteresis on valid, and test is run once. Result:
+`reports/overnight_20261202_analysis/c3_safe_mode_sim.json`.
+
+| Config (hysteresis tuned on valid) | valid recall | valid neg. FA clips | valid lights-off FA | test recall | test neg. FA clips | test lights-off FA | test median time to alarm |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| ensemble, thr 0.35 / attack 1 / release 5 / min_updates 4 | 81 % | 27 % (3/11) | 1/3 | 67 % (20/30) | 8 % (1/12) | 1/2 | 1.92 s |
+| + safe mode, `CAUTION` lapses (no 2nd source) | 69 % | **0 %** | 1/3 | **53 %** (16/30) | 8 % (1/12) | 1/2 | 2.13 s |
+| + safe mode, preempt after 4 s timeout | 69 % | 9 % | 1/3 | 53 % | 8 % | 1/2 | 2.13 s |
+| tcn_lab replayed the same way | 0 % | 0 % | 0/3 | 0 % | 0 % | 0/2 | — |
+
+* **The proxy is not faithful to the runtime.** tcn_lab gives 73 % recall / 0 % FA in the
+  real end-to-end evaluation but 0 % recall in this replay: no threshold separates
+  its positive clips from intersection clips on the cached features. The likely cause is a
+  difference between the cached flash features and the runtime photometry
+  (`flash_legacy.py`); this was not investigated tonight. Only the comparison
+  *ensemble vs ensemble + safe mode* is meaningful.
+* On test, the safe mode **costs 4 of 30 positive clips and removes no false alarm**. The
+  one false-alarm intersection clip and the lights-off clip still fire with confident
+  scores, as the window analysis predicted. On valid, where the uncertainty model was
+  fitted, it removes all three intersection false alarms. With 12 negative and 2
+  lights-off test clips, the test numbers cannot show a benefit either way.
+* The timeout variant only differs on valid: most `CAUTION` periods end before 4 s.
+* **Recommendation:** do not deploy the safe mode as an automatic alarm brake on this
+  evidence. Use `CAUTION` as an *advisory* (all-red extension plus a confirmation request
+  sent alongside a normal preemption), or gate it on a second source that actually
+  exists at the junction.
+
 ### Not done in c3
 
-* No end-to-end evaluation: clip recall, false-alarm clips, time to alarm with the safe
-  mode in the loop. This needs per-frame scores of all five members on the real test clips
-  (OpenVINO export of the members + `tune_decision record` × 5).
+* No true end-to-end evaluation with the full detector; the replay above is a proxy that
+  fails for tcn_lab.
 * MC dropout was not tried; a 5-seed ensemble was chosen because it was already trained.
 * No per-frame scene statistics in the runtime: the evaluator uses per-clip statistics from
   8 frames.
@@ -317,6 +348,9 @@ $PY training/flash_signature.py extract --tracks ../cache/tracks --out ../cache/
 $PY training/flash_signature.py evaluate --grids ../cache/night_analysis/c2_grids_v2 --classes emergency,warning,none --report ../cache/night_analysis/c2_signature_v2.json
 $PY training/flash_signature.py freq-check --grids ../cache/night_analysis/c2_grids_v2 --report ../cache/night_analysis/c2_freq_check.json
 $PY training/flash_signature.py mine-turn --grids ../cache/night_analysis/c2_grids_v2 --out ../cache/night_analysis/c2_turn_v2 --top 40
+$PY -m training.sim_safe_mode --ckpts ../cache/c3_ens/temporal_tcn_s{1,2,3,4,5}.pt --ref models/temporal_tcn_lab.pt \
+    --uncertainty-report reports/overnight_20261202_analysis/c3_uncertainty_v2.json --features ../cache/seq_feats \
+    --out ../cache/night_analysis/c3_safe_mode_sim.json
 $PY -m training.eval_c3_uncertainty --ckpts ../cache/c3_ens/temporal_tcn_s{1,2,3,4,5}.pt --ref models/temporal_tcn_lab.pt \
     --seq ../cache/quality_runs/20261201_1628/seq --carla-root ../dataset_syntetyczny/carla_500 \
     --carla-tracks ../cache/carla_tracks --carla-features ../cache/carla_feats --out ../cache/night_analysis/c3_uncertainty_v2.json
