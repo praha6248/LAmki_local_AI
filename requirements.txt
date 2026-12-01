@@ -1,0 +1,9 @@
+ultralytics[export-openvino]
+openvino
+opencv-python
+numpy
+transformers
+scikit-learn
+lap
+pyyaml
+PySide6

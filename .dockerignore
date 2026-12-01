@@ -1,0 +1,12 @@
+.git
+.venv
+venv
+__pycache__
+*.pyc
+models
+data
+output
+test_videos
+runs
+*.pt
+*.mp4

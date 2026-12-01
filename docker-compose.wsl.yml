@@ -1,0 +1,7 @@
+# Windows + Docker Desktop (WSL2): Intel iGPU through /dev/dxg. The NPU is not visible inside WSL2 containers.
+services:
+  evd:
+    devices:
+      - /dev/dxg:/dev/dxg
+    volumes:
+      - /usr/lib/wsl:/usr/lib/wsl

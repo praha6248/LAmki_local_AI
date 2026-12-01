@@ -1,0 +1,23 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.idea/
+.vscode/
+
+# large files are not committed
+models/*
+!models/.gitkeep
+data/*
+!data/.gitkeep
+test_videos/*
+!test_videos/.gitkeep
+output/*
+!output/.gitkeep
+*.pt
+*.mp4
+*.zip
+runs/
+
+# GPU driver debug dumps
+*.errors.txt
