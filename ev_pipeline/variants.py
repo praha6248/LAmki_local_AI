@@ -15,6 +15,7 @@ import numpy as np
 from .detection import Detection, clip_box
 from .edge import WINDOW
 from .flash import NUM_EXTENDED_FLASH_FEATURES, FlashAnalyzer
+from .flash_legacy import LegacyFlashAnalyzer
 from .labels import CIVILIAN, VEHICLE_TYPES
 from .ov_runtime import StudentEmbedder, YoloDetector, compile_with_fallback
 from .tracking import Track, VehicleTracker
@@ -271,7 +272,10 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
         self.min_samples = max(1, self.window // 2) if cfg.min_samples is None else cfg.min_samples
         if not 1 <= self.min_samples <= self.window:
             raise ValueError(f"min_samples must be between 1 and {self.window}")
-        self.flash = FlashAnalyzer(extended=(self.flash_dim == NUM_EXTENDED_FLASH_FEATURES))
+        extended = self.flash_dim == NUM_EXTENDED_FLASH_FEATURES
+        self.flash = FlashAnalyzer(extended=extended)
+        # 6-D models (tcn_lab) were trained on the legacy photometry, see flash_legacy.py
+        self.legacy_flash = None if extended else LegacyFlashAnalyzer()
         self.pool = ThreadPoolExecutor(max_workers=4)
         self.buffers: dict[int, _TrackBuffer] = {}
 
@@ -308,7 +312,11 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
     def _flash_item(self, item: tuple[np.ndarray, float | None]) -> tuple[np.ndarray, np.ndarray, float]:
         """Flash features, accumulation grid and roof median for one crop."""
         crop, ref = item
-        feats, mask, roof_med = self.flash.analyze_with_level(crop, ref_value=ref)
+        if self.legacy_flash is not None:
+            feats, mask = self.legacy_flash.analyze(crop)
+            roof_med = 0.0  # the rolling roof baseline is not used by the legacy features
+        else:
+            feats, mask, roof_med = self.flash.analyze_with_level(crop, ref_value=ref)
         grid = (cv2.resize(mask.astype(np.float32), (GRID, GRID), interpolation=cv2.INTER_AREA) > 0).astype(np.uint8)
         return feats, grid, roof_med
 

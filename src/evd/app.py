@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDia
 
 _qt_plugin_env = os.environ.get("QT_QPA_PLATFORM_PLUGIN_PATH")
 import cv2  # noqa: E402
+import numpy as np  # noqa: E402
 if _qt_plugin_env is None:
     os.environ.pop("QT_QPA_PLATFORM_PLUGIN_PATH", None)
 
@@ -240,24 +241,60 @@ class Worker(QObject):
         self.key = None
         self.stop_flag = False
 
-    def run(self, path: str, opts: dict) -> None:
-        """Load models (once per device configuration) and process ``path``."""
+    def _load(self, opts: dict) -> None:
+        """Compile the models once per device configuration and warm them up."""
+        key = (opts["det_device"], opts["app_device"], int(opts["detect_every_n"]))
+        if self.pipeline is not None and key == self.key:
+            return
+        self.status.emit("loading", "Ładowanie modeli OpenVINO…")
+        self.pipeline = GuiPipeline(ROOT / "models", key[0], key[1], key[2])
+        self.key = key
+        self._warmup()
+
+    def _warmup(self) -> None:
+        """Run every model a few times on dummy data, so the first video frames are not slow."""
+        det = self.pipeline.detector
+        rng = np.random.default_rng(0)
+        frame = rng.integers(0, 255, (720, 1280, 3), dtype=np.uint8)
+        crop = rng.integers(0, 255, (160, 200, 3), dtype=np.uint8)
+        steps = [
+            lambda: det.start_video(30.0),
+            lambda: [det.detect(frame) for _ in range(3)],
+            lambda: [det._embed([crop] * n) for n in (1, 2, 4, 8)],
+            lambda: det.temporal_req.infer({0: np.zeros((1, det.window, det.feat_dim), np.float32),
+                                            1: np.ones((1, det.window), np.float32)}),
+            lambda: det.lamp(crop) if getattr(det, "lamp", None) is not None else None,
+            lambda: det.start_video(30.0),
+        ]
+        for step in steps:
+            try:
+                step()
+            except Exception:  # noqa: BLE001 - warm-up is best effort only
+                pass
+
+    def preload(self, opts: dict) -> None:
+        """Load and warm up the models when the app starts."""
         try:
-            key = (opts["det_device"], opts["app_device"], int(opts["detect_every_n"]))
-            if self.pipeline is None or key != self.key:
-                self.status.emit("loading", "Ładowanie modeli OpenVINO…")
-                self.pipeline = GuiPipeline(ROOT / "models", key[0], key[1], key[2])
-                self.key = key
+            self._load(opts)
+            self.status.emit("ready", self.pipeline.info)
+        except Exception as e:  # noqa: BLE001
+            self.status.emit("ready", f"{type(e).__name__}: {e}")  # run() will retry and report the error
+
+    def run(self, path: str, opts: dict) -> None:
+        """Process ``path`` at the video pace (live view); models are loaded on start-up."""
+        try:
+            self._load(opts)
             self.status.emit("running", self.pipeline.info)
             stats = self.pipeline.process(path, ROOT / "output" / "app", write_video=bool(opts["write_video"]),
-                                          realtime=False, hook=self._hook)
+                                          realtime=True, hook=self._hook)
             stats["interrupted"] = self.stop_flag
             self.finished.emit(stats)
         except Exception as e:  # noqa: BLE001
             self.failed.emit(f"{type(e).__name__}: {e}")
 
-    def _hook(self, _frame, state: dict) -> bool:
-        """Forward the state to the GUI thread; returning False stops the pipeline."""
+    def _hook(self, frame, state: dict) -> bool:
+        """Forward the state and the raw frame (live view) to the GUI thread; returning False stops the pipeline."""
+        state["_frame"] = bgr_to_qimage(frame)
         self.state.emit(state)
         return not self.stop_flag
 
@@ -756,6 +793,7 @@ class MainWindow(QMainWindow):
     """Three screens from the Figma design: new analysis, analysis in progress, results."""
 
     start_job = Signal(str, dict)
+    preload_job = Signal(dict)
 
     def __init__(self):
         """Build the window and start the worker thread."""
@@ -778,11 +816,13 @@ class MainWindow(QMainWindow):
         self.worker = Worker()
         self.worker.moveToThread(self.thread)
         self.start_job.connect(self.worker.run)
+        self.preload_job.connect(self.worker.preload)
         self.worker.state.connect(self.on_state)
         self.worker.status.connect(self.on_status)
         self.worker.finished.connect(self.on_finished)
         self.worker.failed.connect(self.on_failed)
         self.thread.start()
+        self.preload_job.emit(dict(self.opts))  # compile and warm up the models right away
 
         root = QWidget()
         root.setObjectName("root")
@@ -1202,15 +1242,12 @@ class MainWindow(QMainWindow):
         self.prog_status = label("●  Przetwarzanie nagrania", "pillSoft")
         cv.addWidget(self.prog_status, 0, Qt.AlignHCenter)
         cv.addSpacing(31)
-        self.ring = ProgressRing()
-        cv.addWidget(self.ring, 0, Qt.AlignHCenter)
-        cv.addSpacing(34)
-        self.prog_title = label("Rozpoznajemy pojazdy i stan świateł", "h9")
-        cv.addWidget(self.prog_title, 0, Qt.AlignHCenter)
-        cv.addSpacing(14)
-        cv.addWidget(label("Sprawdzamy typ pojazdu oraz miganie świateł w kolejnych klatkach.", "body13"), 0,
-                     Qt.AlignHCenter)
-        cv.addSpacing(22)
+        self.ring = ProgressRing()  # replaced on screen by the live view
+        self.live = VideoCanvas()  # same drawing as the results player
+        self.live.setFixedSize(640, 360)
+        cv.addWidget(self.live, 0, Qt.AlignHCenter)
+        cv.addSpacing(18)
+        self.prog_title = label("Rozpoznajemy pojazdy i stan świateł", "h9")  # no room next to the live view
         self.prog_remain = label("Przygotowanie…", "remain")
         cv.addWidget(self.prog_remain, 0, Qt.AlignHCenter)
         cv.addStretch(1)
@@ -1664,6 +1701,7 @@ class MainWindow(QMainWindow):
         w, h = self.log.size
         self.prog_meta.setText(f"{human_size(p)}  ·  {mmss(n / fps if fps else 0)}  ·  {w} × {h}")
         self.ring.set_value(0)
+        self.live.set_frame(None, [], "", {})
         self.prog_bar.set_value(0)
         self.prog_remain.setText("Przygotowanie…")
         self.prog_time.setText(f"00:00 z {mmss(n / fps if fps else 0)} nagrania")
@@ -1683,6 +1721,10 @@ class MainWindow(QMainWindow):
 
     def on_status(self, status: str, msg: str) -> None:
         """Worker status: model loading or processing."""
+        if status == "ready":
+            if not self.busy:
+                self._set_system("ready")
+            return
         if status == "loading":
             self._set_system("loading")
             self.prog_status.setText("●  Ładowanie modeli")
@@ -1695,11 +1737,17 @@ class MainWindow(QMainWindow):
 
     def on_state(self, st: dict) -> None:
         """Per-frame state from the worker."""
+        img = st.pop("_frame", None)
         if self.log is None:
             return
         self.log.add(st)
         tot = st["total_frames"] or self.log.total_frames or 1
         done = st["frame_index"] + 1
+        if img is not None:  # live view, drawn exactly like the results player
+            i = st["frame_index"]
+            objs = self.log.frames[i] if i < len(self.log.frames) else []
+            self.live.set_frame(img, objs, f"●  {self.log.path.stem.upper()}   /   {mmss(st['t_s'])}",
+                                self.log.alarms_at(i))
         frac = min(1.0, done / tot)
         if done % 3 and done < tot:   # the progress view does not need every frame
             return
