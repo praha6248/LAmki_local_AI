@@ -1,0 +1,96 @@
+{
+ "current": {
+  "options": {
+   "temporal": "tcn_lab",
+   "detector_model": "yolo11n_vehicle_ft_int8_openvino_model/yolo11n_vehicle_ft.xml",
+   "threshold": 0.45,
+   "attack": 1,
+   "release": 12,
+   "min_updates": 4,
+   "min_type_prob": 0.0
+  },
+  "n_clips": 7,
+  "clip_false_alarm_rate": 0.7142857142857143,
+  "false_alarm_events_per_min": 10.532224994484348,
+  "false_alarm_frame_frac": 0.3730322900273941,
+  "clips": {
+   "wl_pexels_3882052": {
+    "alarm": true,
+    "first_alarm_s": 0.8675333333333334,
+    "alarm_frame_frac": 0.04421052631578947,
+    "alarm_events": 6,
+    "duration_s": 15.849166666666667,
+    "source": "Pexels",
+    "file": "wl_pexels_3882052.mp4",
+    "cls": "warning",
+    "light_state": "unclear"
+   },
+   "wl_pexels_14983206": {
+    "alarm": false,
+    "first_alarm_s": null,
+    "alarm_frame_frac": 0.0,
+    "alarm_events": 0,
+    "duration_s": 10.01,
+    "source": "Pexels",
+    "file": "wl_pexels_14983206.mp4",
+    "cls": "warning",
+    "light_state": "unclear"
+   },
+   "wl_pexels_28752573": {
+    "alarm": true,
+    "first_alarm_s": 0.7333259999999999,
+    "alarm_frame_frac": 0.5066666666666667,
+    "alarm_events": 4,
+    "duration_s": 19.9998,
+    "source": "Pexels",
+    "file": "wl_pexels_28752573.mp4",
+    "cls": "warning",
+    "light_state": "unclear"
+   },
+   "wl_pexels_29623955": {
+    "alarm": false,
+    "first_alarm_s": null,
+    "alarm_frame_frac": 0.0,
+    "alarm_events": 0,
+    "duration_s": 9.233333333333333,
+    "source": "Pexels",
+    "file": "wl_pexels_29623955.mp4",
+    "cls": "warning",
+    "light_state": "unclear"
+   },
+   "wl_pexels_30433897": {
+    "alarm": true,
+    "first_alarm_s": 0.6666666666666666,
+    "alarm_frame_frac": 0.9583333333333334,
+    "alarm_events": 1,
+    "duration_s": 16.0,
+    "source": "Pexels",
+    "file": "wl_pexels_30433897.mp4",
+    "cls": "warning",
+    "light_state": "unclear"
+   },
+   "wl_pexels_35810185": {
+    "alarm": true,
+    "first_alarm_s": 1.4666666666666666,
+    "alarm_frame_frac": 0.14534883720930233,
+    "alarm_events": 3,
+    "duration_s": 5.733333333333333,
+    "source": "Pexels",
+    "file": "wl_pexels_35810185.mp4",
+    "cls": "warning",
+    "light_state": "unclear"
+   },
+   "wl_pexels_36554482": {
+    "alarm": true,
+    "first_alarm_s": 0.6673333333333333,
+    "alarm_frame_frac": 0.9566666666666667,
+    "alarm_events": 3,
+    "duration_s": 20.02,
+    "source": "Pexels",
+    "file": "wl_pexels_36554482.mp4",
+    "cls": "warning",
+    "light_state": "unclear"
+   }
+  }
+ }
+}

@@ -14,7 +14,7 @@ is given.
 | Item | Verdict |
 |---|---|
 | c1 rolling-shutter LED banding | **No-go.** Not visible in our 360p–980p H.264 clips. No feature was added. |
-| c2 flash-type classification | **Not shown to work.** The data cannot support it: 4 amber-warning tracks (train only), no turn-signal labels. The per-track flash rate is also not measurable with the current signature (correlation with ground truth −0.16). |
+| c2 flash-type classification | **Not shown to work.** Too little training data: 4 amber-warning tracks, no turn-signal labels. The per-track flash rate is not measurable with the current signature (correlation with ground truth −0.16). **External test on 14 public warning/turn clips: 0/7 warning and 0/7 turn recognised**; the amber channel barely fires on amber lamps. The default detector raises false alarms on 3/7 amber-warning clips (snowplows / road work) and on 0/7 turn signals. |
 | c3 uncertainty | Ensemble = tcn_lab in ranking (test AUC 0.924 vs 0.927). It is better calibrated than tcn_lab (test ECE 0.11 vs 0.27) but not better than its best member. Missed vehicles are confident misses: only 5 % of the false negatives are in the uncertain bucket. Among alarms, **ensemble disagreement does not flag false alarms** (AUROC 0.19 on test, i.e. false alarms look *more* certain); the plain distance to the threshold does better (0.73). |
 | c3 safe mode | `ev_pipeline/safe_mode.py` + tests. Window level, test: 18 % of alarm windows go to CAUTION, catching 39 % of the false-alarm windows and delaying 13 % of the true ones. **Clip-level replay on test: recall 67 % → 53 % with no false alarm removed** (valid: FA 27 % → 0 %). No benefit on test; do not use it as an automatic brake on this evidence. |
 
@@ -119,6 +119,71 @@ sequences are only 0.7–1.9 s long (one to four cycles), and a 4×8 whole-box g
 several lamps, the body and the background. So **frequency, double-flash and left/right
 alternation cannot be read reliably from a 2.5 s track window with this signature**, and
 any classifier on top of it learns colour and brightness, not pattern.
+
+### External test on public warning-light and turn-signal clips (evaluation only)
+
+Clips: `dataset_pobrane/warning_lights/` (53 Pexels clips, visually checked, see
+`reports/warning_lights_clips.md`). Used for evaluation only: they were never used for
+training or tuning. Stage `flash_signature.py external`; result
+`reports/overnight_20261202_analysis/c2_external.json`.
+
+* Truth per clip:
+  * emergency = the 16 real test clips with labelled lights-on emergency tracks;
+  * warning = 5 `active` + 2 `probable_active` Pexels clips;
+  * turn/hazard = 5 + 2 Pexels clips;
+  * none = the 29 Pexels `no_visible_lights` clips plus the 2 real lights-off test clips.
+* Tracks: YOLO11n + ByteTrack, the same as the cached tracks. Per clip, the track with
+  the strongest 1–8 Hz flicker is classified (mean class probability over its 2.5 s
+  windows). For 9 clips there was no usable track (close-ups of a single lamp), so
+  whole-frame grids were used instead.
+* Training: real train + valid windows (369 emergency, 11 warning, 95 none). **There is
+  no turn-signal training data**, so the classifiers cannot output "turn". The hand rule
+  can: weak flicker → none; amber and one-sided or low → turn; amber → warning; otherwise
+  emergency.
+
+| Clip-level recall | emergency (16) | warning (7) | turn/hazard (7) | none (31) | balanced acc (chance 0.25) |
+|---|---:|---:|---:|---:|---:|
+| logreg | 69 % | **0 %** | **0 %** | 52 % | 0.30 |
+| GBDT | 88 % | **0 %** | **0 %** | 35 % | 0.31 |
+| hand rule | 75 % | **0 %** | **0 %** | 29 % | 0.26 |
+
+* **Not one warning or turn clip is recognised by any method.** Warning clips go to
+  "emergency" (GBDT 7/7), and turn clips go to "emergency" or "none".
+* The amber channel hardly fires on real amber lamps. The share of amber flicker energy is
+  0.001–0.03 on 4 of 5 active warning clips, while the **red** channel carries the energy.
+  The rectified chroma definitions overlap: an amber lamp (R ≫ G > B) also raises
+  `R − (G+B)/2`. The rule "amber → warning" therefore almost never triggers. A
+  hue-based amber/red split (e.g. OpenCV hue 8–24 vs 0–7 / 165–179, as in `flash.py`)
+  is needed.
+* The one cue that does differ is one-sidedness: turn clips have `lr_balance` 0.66–0.99 in
+  4 of 7 clips, compared with 0.09–0.84 for warning clips. With 7 clips per class this is
+  a hint, not a result.
+* "none" vs "emergency" is weak as well: 52 % none recall at best. Pexels work-vehicle
+  clips with lights off often have strong flicker from camera motion, reflections and
+  exposure changes.
+
+**Detector false alarms on these clips** (default `tcn_lab` 0.45 / 1 / 12 / 4,
+`training.evaluate_lights_off_extra`; every alarm is false):
+
+| Set | clips with an alarm | false-alarm events per min | alarm frames |
+|---|---:|---:|---:|
+| active + probable_active (14) | **3/14 (21 %)** | 9.5 | 6.4 % |
+| … amber warning (7) | **3/7**: 35657858 (tractor snowplow, amber roof beacon, active), 29867925 (snowplow pickup, probable), 36373428 (amber dome beacon, probable) | | |
+| … turn / hazard (7) | 0/7 | | |
+| unclear (7; beacon state not verifiable, so not counted above) | 5/7 | 10.5 | 37 % |
+| … snowplow 30433897 (blue lamps on a non-emergency vehicle, possibly lit) | alarm 96 % of frames | | |
+| … snowplow 36554482 | alarm 96 % of frames | | |
+
+Both snowplows alarm in 96 % of their frames. A blue lamp on a non-emergency vehicle
+cannot be told apart by colour, and the detector has no vehicle-type cue strong enough to
+veto it. If these lamps are really lit, this case needs a vehicle-type gate, e.g.
+`min_type_prob` with snowplows as a hard negative type, or local rules.
+
+Amber beacons on snow-clearing and road-work vehicles are a real false-alarm source for
+the default detector. Turn signals and hazard lights did not trigger it. These are the
+same vehicle classes that the training labels count as hard light negatives
+(`WARNING_VIDEO_CLASSES`). The 4 warning tracks in train are evidently not enough to
+teach this.
 
 ### Turn signals
 
@@ -347,6 +412,8 @@ $PY training/probe_banding.py --data ../dataset_ujednolicony --tracks ../cache/t
 $PY training/flash_signature.py extract --tracks ../cache/tracks --out ../cache/night_analysis/c2_grids_v2
 $PY training/flash_signature.py evaluate --grids ../cache/night_analysis/c2_grids_v2 --classes emergency,warning,none --report ../cache/night_analysis/c2_signature_v2.json
 $PY training/flash_signature.py freq-check --grids ../cache/night_analysis/c2_grids_v2 --report ../cache/night_analysis/c2_freq_check.json
+$PY training/flash_signature.py external --grids ../cache/night_analysis/c2_grids_v2 --ext-manifest ../cache/night_analysis/wl/manifest.csv \
+    --ext-grids ../cache/night_analysis/wl/grids --report ../cache/night_analysis/c2_external.json   # tracks: training.extract_tracks --manifests wl/manifest.csv
 $PY training/flash_signature.py mine-turn --grids ../cache/night_analysis/c2_grids_v2 --out ../cache/night_analysis/c2_turn_v2 --top 40
 $PY -m training.sim_safe_mode --ckpts ../cache/c3_ens/temporal_tcn_s{1,2,3,4,5}.pt --ref models/temporal_tcn_lab.pt \
     --uncertainty-report reports/overnight_20261202_analysis/c3_uncertainty_v2.json --features ../cache/seq_feats \

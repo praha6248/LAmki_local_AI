@@ -24,7 +24,8 @@ turn-signal labels in the data set). Stage ``evaluate`` trains small
 classifiers (emergency beacon / amber warning / turn signal or hazards and an
 optional "no flash" class) on train and reports valid / test results. Stage
 ``freq-check`` compares flash-rate estimates with the manual 0.1 s on/off
-phase labels.
+phase labels. Stage ``external`` tests the classifiers per clip on the real
+test clips plus an external, evaluation-only clip list.
 """
 
 from __future__ import annotations
@@ -514,10 +515,136 @@ def freq_check(args: argparse.Namespace) -> None:
     print("->", args.report)
 
 
+def _whole_frame_grids(mp4: str, max_frames: int = 900) -> tuple[float, np.ndarray]:
+    """Grids of the whole frame (fallback for close-ups where no vehicle is detected)."""
+    cap = cv2.VideoCapture(mp4)
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    out = []
+    while len(out) < max_frames:
+        ok, fr = cap.read()
+        if not ok:
+            break
+        g = cell_grid(fr, (0, 0, fr.shape[1], fr.shape[0]))
+        if g is not None:
+            out.append(g)
+    cap.release()
+    return float(fps), np.stack(out) if out else np.zeros((0, GRID_DIM), np.float32)
+
+
+def _rule_class(sig: np.ndarray) -> str:
+    """Hand rule from the train/valid medians: weak flicker -> none, amber one-sided or low -> turn, amber -> warning, else emergency."""
+    v = dict(zip(SIG_NAMES, sig))
+    if v["e_total"] < -0.7:
+        return "none"
+    colour = max(("blue", "red", "amber"), key=lambda c: v[f"share_{c}"])
+    if colour == "amber":
+        return "turn" if (v["lr_balance"] > 0.5 or v["row_center"] > 0.5) else "warning"
+    return "emergency"
+
+
+def external(args: argparse.Namespace) -> None:
+    """External, evaluation-only c2 test.
+
+    Classifiers are trained on the real train + valid windows (emergency /
+    warning / none; there is no turn-signal training data). They are tested per
+    clip on the real test clips (emergency with lights on, emergency with
+    lights off -> none) and on an external clip list (``--ext-manifest`` CSV with
+    ``id, plik, klasa, light_state``: ``warning`` / ``turn_hazard`` with lights
+    active, ``no_visible_lights`` -> none). Per clip, the track with the
+    strongest band-limited flicker is used (mean class probability over its
+    windows); clips without a usable track fall back to whole-frame grids.
+    """
+    from sklearn.ensemble import HistGradientBoostingClassifier
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+
+    train_classes = ["emergency", "warning", "none"]
+    all_classes = ["emergency", "warning", "turn", "none"]
+    rows = build_windows(args)
+    tr = [r for r in rows if r["split"] in ("train", "valid") and r["cls"] in train_classes]
+    X = np.array([r["sig"] for r in tr], np.float32)
+    y = np.array([train_classes.index(r["cls"]) for r in tr])
+    cw = {c: len(y) / (3 * max(1, (y == c).sum())) for c in range(3)}
+    sw = np.array([cw[c] for c in y])
+    models = {
+        "logreg": make_pipeline(StandardScaler(), LogisticRegression(max_iter=2000, C=0.5)),
+        "gbdt": HistGradientBoostingClassifier(max_depth=3, max_iter=200, learning_rate=0.05, l2_regularization=1.0),
+    }
+    models["logreg"].fit(X, y, logisticregression__sample_weight=sw)
+    models["gbdt"].fit(X, y, sample_weight=sw)
+
+    # Test clips: real test (per clip, labelled tracks only) ...
+    clips: list[dict] = []
+    by_clip = defaultdict(list)
+    for r in rows:
+        if r["split"] == "test" and r["cls"] in ("emergency", "none"):
+            by_clip[(r["clip"], r["cls"])].append(r)
+    for (clip, cls), rs in sorted(by_clip.items()):
+        clips.append({"clip": clip, "source": "real_test", "truth": cls, "sigs": np.array([r["sig"] for r in rs], np.float32),
+                      "fallback": False})
+    # ... and the external list.
+    win_s, stride_s = args.window_s, args.stride_s
+    for r in csv.DictReader(open(args.ext_manifest)):
+        truth = "none" if r["light_state"] == "no_visible_lights" else ("turn" if r["klasa"] == "turn_hazard" else "warning")
+        gp = args.ext_grids / f"{r['id']}.npz"
+        best, fallback = None, False
+        if gp.exists():
+            fps, series = load_track_series(gp)
+            win, stride = int(round(win_s * fps)), max(1, int(round(stride_s * fps)))
+            for tid, (frames, _, grids) in series.items():
+                sigs = [signature(grids[a + s0 : a + e0], fps) for a, b in contiguous(frames) for s0, e0 in _windows(b - a, win, stride)]
+                if sigs:
+                    sigs = np.array(sigs, np.float32)
+                    energy = float(np.mean(sigs[:, 0]))
+                    if best is None or energy > best[0]:
+                        best = (energy, sigs, tid)
+        if best is None:
+            fps, grids = _whole_frame_grids(r["plik"])
+            win, stride = int(round(win_s * fps)), max(1, int(round(stride_s * fps)))
+            sigs = [signature(grids[s0:e0], fps) for s0, e0 in _windows(len(grids), win, stride)]
+            if not sigs:
+                continue
+            best, fallback = (0.0, np.array(sigs, np.float32), -1), True
+        clips.append({"clip": r["id"], "source": f"external_{r['light_state']}", "truth": truth, "sigs": best[1],
+                      "fallback": fallback, "track": int(best[2])})
+
+    report = {"train_windows": {c: int((y == i).sum()) for i, c in enumerate(train_classes)}, "clips": [], "results": {}}
+    preds = {"logreg": [], "gbdt": [], "rule": []}
+    for c in clips:
+        out = {"clip": c["clip"], "source": c["source"], "truth": c["truth"], "fallback": c["fallback"], "windows": int(len(c["sigs"]))}
+        for name, model in models.items():
+            p = model.predict_proba(c["sigs"]).mean(0)
+            out[name] = train_classes[int(np.argmax(p))]
+            out[f"{name}_proba"] = [round(float(v), 3) for v in p]
+            preds[name].append(out[name])
+        votes = [_rule_class(sg) for sg in c["sigs"]]
+        out["rule"] = max(set(votes), key=votes.count)
+        preds["rule"].append(out["rule"])
+        med = np.median(c["sigs"], 0)
+        out["median_sig"] = {k: round(float(med[SIG_NAMES.index(k)]), 3) for k in
+                             ("e_total", "share_blue", "share_red", "share_amber", "f_dom", "duty", "lr_corr", "lr_balance", "row_center")}
+        report["clips"].append(out)
+    truth = [c["truth"] for c in clips]
+    for name, pr in preds.items():
+        conf = np.zeros((4, 4), int)
+        for t, p in zip(truth, pr):
+            conf[all_classes.index(t), all_classes.index(p)] += 1
+        recall = {c: (round(float(conf[i, i] / conf[i].sum()), 3) if conf[i].sum() else None) for i, c in enumerate(all_classes)}
+        present = [r for r in recall.values() if r is not None]
+        report["results"][name] = {"confusion_rows_truth_cols_pred": conf.tolist(), "recall": recall,
+                                   "balanced_acc": round(float(np.mean(present)), 3)}
+        print(name, "balanced acc", report["results"][name]["balanced_acc"], recall, "\n", conf)
+    report["classes"] = all_classes
+    args.report.parent.mkdir(parents=True, exist_ok=True)
+    args.report.write_text(json.dumps(report, indent=1))
+    print("->", args.report)
+
+
 def main() -> None:
     """Command line entry point."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("stage", choices=("extract", "mine-turn", "evaluate", "freq-check"))
+    ap.add_argument("stage", choices=("extract", "mine-turn", "evaluate", "freq-check", "external"))
     ap.add_argument("--data", type=Path, default=Path("../dataset_ujednolicony"))
     ap.add_argument("--tracks", type=Path, default=Path("../cache/tracks"))
     ap.add_argument("--grids", type=Path, default=Path("../cache/c2_grids"))
@@ -529,9 +656,11 @@ def main() -> None:
     ap.add_argument("--light-labels", type=Path, default=Path("labels/light_state_long.csv"))
     ap.add_argument("--turn-labels", type=Path, default=Path("labels/turn_signal_tracks.csv"))
     ap.add_argument("--classes", default="emergency,warning,turn,none")
+    ap.add_argument("--ext-manifest", type=Path, help="external clip list (CSV id, plik, klasa, light_state)")
+    ap.add_argument("--ext-grids", type=Path, help="grids of the external clips (stage extract)")
     ap.add_argument("--report", type=Path, default=Path("reports/flash_signature.json"))
     args = ap.parse_args()
-    {"extract": extract, "mine-turn": mine_turn, "evaluate": evaluate, "freq-check": freq_check}[args.stage](args)
+    {"extract": extract, "mine-turn": mine_turn, "evaluate": evaluate, "freq-check": freq_check, "external": external}[args.stage](args)
 
 
 if __name__ == "__main__":
