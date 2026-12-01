@@ -12,18 +12,23 @@ import argparse
 import json
 import os
 import pickle
+import re
 import sys
+import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
 
 # Qt must be imported BEFORE cv2 (opencv-python sets its own Qt plugin path)
-from PySide6.QtCore import QObject, QPoint, QPointF, QRectF, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import (QAction, QActionGroup, QColor, QFont, QFontDatabase, QFontMetrics, QImage, QKeySequence, QPainter,
-                           QPainterPath, QPen, QResizeEvent)
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
-                               QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox,
-                               QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTabWidget,
+from PySide6.QtCore import QByteArray, QObject, QPoint, QPointF, QRectF, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import (QAction, QActionGroup, QColor, QFont, QFontDatabase, QFontMetrics, QIcon, QImage,
+                           QSyntaxHighlighter, QTextCharFormat,
+                           QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient,
+                           QResizeEvent)
+from PySide6.QtSvg import QSvgRenderer
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileDialog,
+                               QFrame, QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox,
+                               QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QStackedWidget,
                                QVBoxLayout, QWidget)
 
 _qt_plugin_env = os.environ.get("QT_QPA_PLATFORM_PLUGIN_PATH")
@@ -39,166 +44,302 @@ from ev_pipeline.gui_backend import GuiPipeline  # noqa: E402
 from ev_pipeline.ov_runtime import core  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
+FONTS_DIR = ROOT / "assets" / "fonts"
 MODEL_NAME = "A: tcn_lab"
 VIDEO_EXT = {".mp4", ".avi", ".mov", ".mkv", ".webm", ".m4v"}
 DATASET = Path("/app/dataset") if Path("/app/dataset").exists() else ROOT.parent / "dataset_ujednolicony"
 APP_VERSION = "v.1.0"
 SPEEDS = (0.25, 0.5, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0)
 
-# ---------------------------------------------------------------- design tokens (Figma: RESCUE LENS)
+# ---------------------------------------------------------------- design tokens (Figma: LAmpki – projekt)
 THEMES = {
     "dark": dict(
-        bg="#0b0f17", nav="#0d121b", card="#121926", card_alt="#172032", strip="#101824", line="rgba(148,163,184,0.14)",
-        text="#e2e8f0", muted="#94a3b8", faint="#52617a", accent="#4a7dff", on_accent="#f3f6fc",
-        soft_bg="#1d2e4c", soft_fg="#afc5ff", link="#91aef6", icon_bg="#20365d", icon_fg="#90b1ff",
-        ok_bg="#16372f", ok_fg="#65dfbc", neu_bg="#263246", neu_fg="#b8c7de", warn_bg="#3a2d21", warn_fg="#ffbc7c",
-        status_bg="#141f2d", info_bg="#151f30", info_fg="#9ebbff", ev_hi_bg="#1a2d3a", ev_hi_border="#3c746d",
-        ev_bg="#141e2d", track_bg="#202d42", playhead="#f3f6fc", pct="#b5c9ee", todo_bg="#232e3f",
-        seg_bg="#121b29", seg_sel_bg="#263246", seg_sel_fg="#f3f6fc", seg_fg="#9caac0", num="#80a5ff",
-        drop_bg="#0e1420", fmt="#b5c9ee", ring="#25324a", row_icon="#8cacff",
-        t_ambulance="#65dfbc", t_police="#8cacff", t_fire="#ffbc7c", t_other_service="#c7a4ff", t_emergency="#b5c9ee"),
+        bg0="#0B1730", bg1="#070E1F", bg2="#050914", glow1="#2563EB", glow1_a=0.30, glow2="#1D4ED8", glow2_a=0.20,
+        wave="#3B82F6", wave_a=0.55, wave2="#93C5FD", wave2_a=0.22, sky="#60A5FA", sky_a=0.16,
+        glass="rgba(255,255,255,0.045)", glass_hi="rgba(255,255,255,0.08)", line="rgba(255,255,255,0.09)",
+        line_hi="rgba(147,197,253,0.55)", hover="rgba(255,255,255,0.06)", menu="#0F1A30",
+        text="#E6ECFA", muted="#8B9AB8", faint="#5B6A88", accent="#3B82F6", acc_end="#2563EB", acc2="#60A5FA",
+        ok="#22C55E", amber="#F59E0B", red="#F43F5E", track_bg="#1A2540", playhead="#FFFFFF",
+        t_ambulance="#60A5FA", t_police="#60A5FA", t_fire="#F59E0B", t_other_service="#A78BFA", t_emergency="#60A5FA"),
     "light": dict(
-        bg="#f5f7fa", nav="#eef2f7", card="#ffffff", card_alt="#f1f5fb", strip="#eaf0f7", line="rgba(15,23,42,0.09)",
-        text="#0f172a", muted="#5b6577", faint="#78879b", accent="#3265e8", on_accent="#f3f6fc",
-        soft_bg="#e7eefc", soft_fg="#305bc8", link="#305bc8", icon_bg="#e4ecff", icon_fg="#305bc8",
-        ok_bg="#e2f4ed", ok_fg="#127d60", neu_bg="#dce3ed", neu_fg="#53657d", warn_bg="#fff2df", warn_fg="#9a580e",
-        status_bg="#f4f7fb", info_bg="#eaf0fa", info_fg="#426dd5", ev_hi_bg="#edf8f5", ev_hi_border="#80b9aa",
-        ev_bg="#f7f9fc", track_bg="#e8edf5", playhead="#17263d", pct="#4b6387", todo_bg="#e6ebf2",
-        seg_bg="#ffffff", seg_sel_bg="#e4ecff", seg_sel_fg="#305bc8", seg_fg="#5f6f85", num="#305bc8",
-        drop_bg="#ffffff", fmt="#4b6387", ring="#dce3ed", row_icon="#426dd5",
-        t_ambulance="#127d60", t_police="#426dd5", t_fire="#9a580e", t_other_service="#7b52c7", t_emergency="#4b6387"),
+        bg0="#F7FAFF", bg1="#EEF3FB", bg2="#E4ECF8", glow1="#60A5FA", glow1_a=0.30, glow2="#93C5FD", glow2_a=0.32,
+        wave="#3B82F6", wave_a=0.30, wave2="#2563EB", wave2_a=0.14, sky="#2563EB", sky_a=0.10,
+        glass="rgba(255,255,255,0.72)", glass_hi="rgba(255,255,255,0.95)", line="rgba(15,23,42,0.09)",
+        line_hi="rgba(37,99,235,0.50)", hover="rgba(15,23,42,0.05)", menu="#FFFFFF",
+        text="#0F172A", muted="#5B6577", faint="#8A94A6", accent="#2563EB", acc_end="#1D4ED8", acc2="#2563EB",
+        ok="#16A34A", amber="#D97706", red="#E11D48", track_bg="#E2E8F2", playhead="#0F172A",
+        t_ambulance="#2563EB", t_police="#2563EB", t_fire="#D97706", t_other_service="#7C3AED", t_emergency="#2563EB"),
 }
 T: dict = dict(THEMES["dark"])
-# Overlays are drawn on top of the video, so they use the same colours in both themes.
+# The video and its control bar look the same in both themes.
+# Video overlays stay exactly as in main (boxes, labels and the light-bar marker are not part of the restyle).
 OV_OK, OV_OK_TEXT, OV_BAR, OV_BAR_TEXT, OV_DARK, OV_NEU = "#65dfbc", "#092c25", "#ffd166", "#302309", "#0a0e16", "#b8c7de"
-PLAYER_BAR, PLAYER_TRACK, PLAYER_FILL = "#0e1420", "#344359", "#4a7dff"
+PLAYER_TRACK, PLAYER_FILL = "#3A4560", "#60A5FA"
+MONO = "'JetBrains Mono', 'Cascadia Mono', Consolas, monospace"
 
-TYPOGRAPHY = {  # objectName: (size px, weight, colour token)
-    "brand": (19, 700, "text"), "kvKey": (12, 400, "muted"), "kvVal": (13, 500, "text"), "brandSub": (11, 500, "muted"), "section": (10, 600, "muted"),
-    "eyebrow": (11, 600, "accent"), "eyebrowOk": (11, 600, "ok_fg"), "h1": (32, 600, "text"),
-    "h1s": (30, 600, "text"), "sub": (14, 400, "muted"), "h2": (18, 600, "text"), "h3": (28, 600, "text"),
-    "h4": (21, 600, "text"), "h5": (16, 600, "text"), "h6": (15, 600, "text"), "h7": (17, 600, "text"),
-    "h8": (14, 600, "text"), "h9": (24, 600, "text"), "body13": (13, 400, "muted"), "body12": (12, 400, "muted"),
-    "small": (11, 400, "muted"), "tiny": (10, 400, "muted"), "micro": (9, 400, "muted"),
-    "colHead": (10, 600, "muted"), "text14m": (14, 500, "text"), "text13m": (13, 500, "text"),
-    "text12m": (12, 500, "text"), "text12": (12, 400, "text"), "num": (12, 600, "num"),
-    "crumb": (13, 400, "muted"), "crumbSep": (13, 400, "faint"), "crumbNow": (13, 500, "text"),
-    "big27": (27, 600, "text"), "big27ok": (27, 600, "ok_fg"), "pct": (12, 600, "pct"),
-    "fmt": (12, 500, "fmt"), "remain": (13, 500, "soft_fg"), "arrow": (20, 400, "faint"),
-    "rowIcon": (20, 400, "row_icon"), "stripIcon": (24, 400, "link"), "infoIcon": (21, 500, "info_fg"),
-    "navIcon": (18, 400, "muted"), "addFmt": (11, 400, "fmt"), "ok11": (11, 400, "ok_fg"),
-    "legend": (10, 400, "muted"), "chev": (19, 400, "muted"),
+TYPOGRAPHY = {  # objectName: (size px, weight, colour token, monospaced digits)
+    "brand": (24, 700, "text", False), "tileVal": (22, 500, "text", True), "tileCap": (11, 500, "muted", False),
+    "dlgTitle": (18, 600, "text", False), "h4": (24, 600, "text", False), "h5": (16, 600, "text", False),
+    "h8": (14, 600, "text", False), "body13": (13, 400, "muted", False), "body12": (12, 400, "muted", False),
+    "small": (11, 400, "muted", False), "colHead": (11, 600, "muted", False), "kvKey": (13, 400, "muted", False),
+    "kvVal": (13, 500, "text", True), "text13m": (13, 500, "text", False), "remain": (13, 500, "acc2", True),
 }
+PILLS = {"pillOk": "ok", "pillNeu": "muted", "pillWarn": "amber", "pillSoft": "acc2"}
+
+
+def rgba(hex_color: str, a: float) -> str:
+    """``#rrggbb`` + alpha as a style-sheet ``rgba()``."""
+    c = QColor(hex_color)
+    return f"rgba({c.red()},{c.green()},{c.blue()},{a})"
+
+
+def qc(value: str, a: float | None = None) -> QColor:
+    """QColor from ``#rrggbb`` or ``rgba(r,g,b,a)`` (QColor itself does not parse rgba())."""
+    m = re.match(r"rgba\(([\d.]+),([\d.]+),([\d.]+),([\d.]+)\)", value.replace(" ", ""))
+    if m:
+        r, g, b, al = (float(x) for x in m.groups())
+        c = QColor(int(r), int(g), int(b))
+        c.setAlphaF(al)
+    else:
+        c = QColor(value)
+    if a is not None:
+        c.setAlphaF(a)
+    return c
 
 
 def qss() -> str:
     """Application style sheet for the current theme ``T``."""
     t = T
-    roles = "\n".join(f"QLabel#{k} {{ font-size:{s}px; font-weight:{w}; color:{t[c]}; background:transparent; }}"
-                      for k, (s, w, c) in TYPOGRAPHY.items())
+    roles = "\n".join(
+        f"QLabel#{k} {{ font-size:{s}px; font-weight:{w}; color:{t[c]}; background:transparent;"
+        f"{' font-family:' + MONO + ';' if mono else ''} }}" for k, (s, w, c, mono) in TYPOGRAPHY.items())
+    pills = "\n".join(
+        f"QLabel#{k} {{ background:{rgba(t[c], 0.14)}; color:{t[c]}; border:1px solid {rgba(t[c], 0.32)};"
+        f" border-radius:11px; padding:3px 10px; font-size:11px; font-weight:600; }}" for k, c in PILLS.items())
+    grad = f"qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 {t['accent']}, stop:1 {t['acc_end']})"
     return f"""
-QWidget {{ font-family:Inter, 'Inter Display', sans-serif; font-size:13px; color:{t['text']}; }}
-QMainWindow, QWidget#root, QWidget#page, QScrollArea, QScrollArea > QWidget > QWidget {{ background:{t['bg']}; }}
+QWidget {{ font-family:Inter, 'Segoe UI', sans-serif; font-size:13px; color:{t['text']}; }}
+QMainWindow, QStackedWidget, QScrollArea, QScrollArea > QWidget > QWidget, QWidget#page, QWidget#eventsBox {{ background:transparent; }}
 QScrollArea {{ border:0; }}
-QWidget#nav {{ background:{t['nav']}; }}
-QWidget#header {{ background:{t['bg']}; border-bottom:1px solid {t['line']}; }}
+QWidget#nav {{ background:{t['glass']}; border:0; border-right:1px solid {t['line']}; }}
+QFrame#card, QFrame#table {{ background:{t['glass']}; border:1px solid {t['line']}; border-radius:20px; }}
 QFrame#hline {{ background:{t['line']}; border:0; }}
-QFrame#vline {{ background:{t['line']}; border:0; }}
-QLabel#brandMark {{ background:{t['accent']}; color:{t['on_accent']}; border-radius:8px; font-size:21px; font-weight:700; }}
-QPushButton#navItem {{ background:transparent; border:0; border-radius:8px; color:{t['muted']}; font-size:14px;
-                       text-align:left; padding:0 14px; }}
-QPushButton#navItem:hover {{ background:{t['status_bg']}; }}
-QPushButton#navItem[active="true"] {{ background:{t['status_bg']}; color:{t['text']}; font-weight:600;
-    border-left:3px solid {t['accent']}; border-top-left-radius:0; border-bottom-left-radius:0; padding-left:11px; }}
-QLabel#brand {{ letter-spacing:-0.3px; }}
-QLabel#colHead, QLabel#eyebrow {{ letter-spacing:0.6px; }}
-QPushButton:focus, QComboBox:focus {{ outline:none; border:1px solid {t['accent']}; }}
-QPushButton#secondary {{ background:{t['status_bg']}; color:{t['text']}; border:1px solid {t['line']}; border-radius:8px;
-                         font-size:13px; font-weight:500; padding:0 18px; }}
-QPushButton#secondary:hover {{ background:{t['card_alt']}; }}
+QFrame#logoMark {{ background:{grad}; border-radius:12px; }}
+QLabel#dropIcon {{ background:{grad}; border-radius:36px; }}
+QFrame#drop {{ background:transparent; border:0; border-radius:24px; }}
+QFrame#drop[hover="true"] {{ background:{rgba(t['accent'], 0.08)}; }}
+QFrame#tile {{ background:{t['hover']}; border:1px solid {t['line']}; border-radius:14px; }}
+QFrame#verdictOk {{ background:{rgba(t['ok'], 0.10)}; border:1px solid {rgba(t['ok'], 0.30)}; border-radius:14px; }}
+QFrame#verdictNeu {{ background:{t['hover']}; border:1px solid {t['line']}; border-radius:14px; }}
+QFrame#dialog {{ background:{t['menu']}; border:1px solid {t['line']}; border-radius:20px; }}
+QLabel#dotOk {{ background:{t['ok']}; border-radius:5px; }}
+QLabel#dotNeu {{ background:{t['faint']}; border-radius:5px; }}
+QFrame#listRow {{ background:{t['hover']}; border:1px solid {t['line']}; border-radius:16px; }}
+QFrame#listRow:hover {{ background:{t['hover']}; }}
+QFrame#listRow[sel="true"] {{ background:{t['glass_hi']}; border:1px solid {t['line_hi']}; }}
+QFrame#event {{ background:{t['glass']}; border:1px solid {t['line']}; border-radius:16px; }}
+QFrame#event[hi="true"] {{ background:{t['glass_hi']}; border:1px solid {t['line_hi']}; }}
+QFrame#sectionHead {{ background:transparent; border-radius:8px; }}
+QFrame#sectionHead:hover {{ background:{t['hover']}; }}
+QFrame#toast {{ background:{t['menu']}; border:1px solid {t['line']}; border-radius:14px; }}
+QFrame#seg {{ background:{t['hover']}; border:1px solid {t['line']}; border-radius:12px; }}
+QPushButton {{ outline:none; }}
+QPushButton:focus {{ border:1px solid {t['acc2']}; }}
+QPushButton#segBtn {{ background:transparent; border:0; border-radius:9px; color:{t['muted']}; font-size:12px; font-weight:500; }}
+QPushButton#segBtn:hover {{ color:{t['text']}; }}
+QPushButton#segBtn[selected="true"] {{ background:{grad}; color:#FFFFFF; font-weight:600; }}
+QPushButton#navItem {{ background:transparent; color:{t['muted']}; border:1px solid transparent; border-radius:14px;
+    font-size:14px; font-weight:500; text-align:center; padding:0 14px; }}
+QPushButton#navItem:hover {{ background:{t['hover']}; color:{t['text']}; }}
+QPushButton#navItem[active="true"] {{ background:{grad}; color:#FFFFFF; font-weight:600; border:1px solid rgba(147,197,253,0.35); }}
+QPushButton#navSmall {{ background:transparent; border:0; color:{t['muted']}; font-size:12px; text-align:left; padding:0; }}
+QPushButton#navSmall:hover {{ color:{t['text']}; }}
+QPushButton#primary {{ background:{grad}; color:#FFFFFF; border:1px solid rgba(147,197,253,0.35); border-radius:14px;
+    font-size:14px; font-weight:600; padding:0 22px; }}
+QPushButton#primary:hover {{ background:{t['accent']}; }}
+QPushButton#primary:pressed {{ background:{t['acc_end']}; }}
+QPushButton#secondary {{ background:{t['glass_hi']}; color:{t['text']}; border:1px solid {t['line']}; border-radius:14px;
+    font-size:14px; font-weight:600; padding:0 18px; }}
+QPushButton#secondary:hover {{ border:1px solid {t['line_hi']}; }}
 QPushButton#secondary:disabled {{ color:{t['faint']}; }}
-QFrame#listRow {{ background:transparent; border-radius:8px; }}
-QFrame#listRow:hover {{ background:{t['status_bg']}; }}
-QFrame#listRow[sel="true"] {{ background:{t['card_alt']}; border-left:3px solid {t['accent']};
-                              border-top-left-radius:0; border-bottom-left-radius:0; }}
-QTabWidget::pane {{ border:0; }}
-QTabBar::tab {{ background:transparent; color:{t['muted']}; border:0; border-bottom:2px solid transparent;
-                padding:8px 12px; font-size:12px; font-weight:500; }}
-QTabBar::tab:selected {{ color:{t['text']}; border-bottom:2px solid {t['accent']}; }}
-QTabBar::tab:hover {{ color:{t['text']}; }}
-QPlainTextEdit {{ background:{t['bg']}; color:{t['text']}; border:1px solid {t['line']}; border-radius:8px;
-                  padding:8px; font-size:12px; selection-background-color:{t['soft_bg']}; }}
-QPushButton#navSmall {{ background:transparent; border:0; color:{t['muted']}; font-size:13px; text-align:left; padding:0; }}
-QPushButton#navSmall:hover, QPushButton#ghost:hover, QPushButton#link:hover {{ text-decoration:underline; }}
-QFrame#statusCard {{ background:{t['status_bg']}; border-radius:10px; }}
-QFrame#seg {{ background:{t['seg_bg']}; border:1px solid {t['line']}; border-radius:9px; }}
-QPushButton#segBtn {{ background:transparent; border:0; border-radius:6px; color:{t['seg_fg']}; font-size:12px;
-                      font-weight:500; }}
-QPushButton#segBtn[selected="true"] {{ background:{t['seg_sel_bg']}; color:{t['seg_sel_fg']}; font-weight:600; }}
-QFrame#card {{ background:{t['card']}; border:1px solid {t['line']}; border-radius:14px; }}
-QFrame#cardLg {{ background:{t['card']}; border:1px solid {t['line']}; border-radius:16px; }}
-QFrame#cardSm {{ background:{t['card']}; border:1px solid {t['line']}; border-radius:10px; }}
-QFrame#table {{ background:{t['card']}; border-radius:10px; }}
-QFrame#cardAlt {{ background:{t['card_alt']}; border:0; border-top-right-radius:15px; border-bottom-right-radius:15px; }}
-QFrame#strip {{ background:{t['strip']}; border-radius:10px; }}
-QFrame#info {{ background:{t['info_bg']}; border-radius:10px; }}
-QFrame#drop {{ background:{t['card']}; border:1px dashed {t['line']}; border-radius:16px; }}
-QFrame#drop[hover="true"] {{ border:1px dashed {t['accent']}; }}
-QLabel#dropIcon {{ background:{t['icon_bg']}; color:{t['icon_fg']}; border-radius:12px; font-size:29px; font-weight:500; }}
-QFrame#row:hover {{ background:{t['status_bg']}; border-radius:8px; }}
-QPushButton#primary {{ background:{t['accent']}; color:{t['on_accent']}; border:0; border-radius:8px; font-size:13px;
-                       font-weight:600; padding:0 22px; }}
-QPushButton#primary:hover {{ background:{QColor(t['accent']).lighter(112).name()}; }}
-QPushButton#primary:disabled {{ background:{t['line']}; color:{t['muted']}; }}
-QPushButton#link {{ background:transparent; border:0; color:{t['link']}; font-size:13px; font-weight:600;
-                    text-align:left; padding:0; }}
-QPushButton#linkSm {{ background:transparent; border:0; color:{t['link']}; font-size:12px; font-weight:500; padding:0; }}
-QPushButton#ghost {{ background:transparent; border:0; color:{t['muted']}; font-size:12px; font-weight:500; padding:0 4px; }}
-QLabel#pillOk, QLabel#pillNeu, QLabel#pillWarn, QLabel#pillSoft, QLabel#chip {{
-    border-radius:6px; font-size:11px; font-weight:500; padding:6px 10px; }}
-QLabel#pillOk {{ background:{t['ok_bg']}; color:{t['ok_fg']}; }}
-QLabel#pillNeu {{ background:{t['neu_bg']}; color:{t['neu_fg']}; }}
-QLabel#pillWarn {{ background:{t['warn_bg']}; color:{t['warn_fg']}; }}
-QLabel#pillSoft {{ background:{t['soft_bg']}; color:{t['soft_fg']}; border-radius:14px; padding:6px 13px; }}
-QLabel#chip {{ background:{t['soft_bg']}; color:{t['soft_fg']}; border-radius:13px; font-size:10px; font-weight:600;
-               padding:7px 14px; }}
-QLabel#stepDone, QLabel#stepNow, QLabel#stepCur, QLabel#stepTodo, QLabel#stepNext {{
-    font-size:12px; font-weight:600; qproperty-alignment:AlignCenter; }}
-QLabel#stepDone {{ background:{t['ok_bg']}; color:{t['ok_fg']}; }}
-QLabel#stepNow {{ background:{t['icon_bg']}; color:{t['soft_fg']}; }}
-QLabel#stepCur {{ background:{t['accent']}; color:{t['on_accent']}; }}
-QLabel#stepTodo {{ background:{t['todo_bg']}; color:{t['muted']}; }}
-QLabel#stepNext {{ background:{t['line']}; color:{t['text']}; }}
-QFrame#event {{ background:{t['ev_bg']}; border:1px solid {t['line']}; border-radius:8px; }}
-QFrame#event[hi="true"] {{ background:{t['ev_hi_bg']}; border:1px solid {t['ev_hi_border']}; }}
-QFrame#stateOk, QFrame#stateNeu, QFrame#stateWarn {{ border-radius:5px; }}
-QFrame#stateOk {{ background:{t['ok_bg']}; }} QFrame#stateOk QLabel {{ color:{t['ok_fg']}; background:transparent; }}
-QFrame#stateNeu {{ background:{t['neu_bg']}; }} QFrame#stateNeu QLabel {{ color:{t['neu_fg']}; background:transparent; }}
-QFrame#stateWarn {{ background:{t['warn_bg']}; }} QFrame#stateWarn QLabel {{ color:{t['warn_fg']}; background:transparent; }}
-QFrame#playerBar {{ background:{PLAYER_BAR}; border-bottom-left-radius:12px; border-bottom-right-radius:12px; }}
-QPushButton#playerBtn {{ background:transparent; border:0; color:#f3f6fc; font-size:17px; font-weight:600; padding:0; }}
-QPushButton#playerTxt {{ background:transparent; border:0; color:#f3f6fc; font-size:12px; font-weight:500; padding:0; }}
+QPushButton#rowDel {{ background:transparent; border:0; border-radius:8px; color:{t['faint']}; font-size:13px; }}
+QPushButton#rowDel:hover {{ background:{rgba(t['red'], 0.15)}; color:{t['red']}; }}
+QFrame#playerBar {{ background:rgba(5,10,22,0.86); border-bottom-left-radius:20px; border-bottom-right-radius:20px; }}
+QPushButton#playerBtn {{ background:rgba(255,255,255,0.10); border:0; border-radius:18px; }}
+QPushButton#playerBtn:hover {{ background:rgba(255,255,255,0.18); }}
+QPushButton#playerTxt {{ background:transparent; border:0; border-radius:8px; color:#FFFFFF; font-size:13px; font-weight:600; }}
+QPushButton#playerTxt:hover {{ background:rgba(255,255,255,0.12); }}
 QPushButton#playerTxt::menu-indicator {{ image:none; width:0; }}
-QMenu {{ background:{t['card']}; color:{t['text']}; border:1px solid {t['line']}; border-radius:8px; padding:4px; }}
-QMenu::item {{ padding:6px 24px 6px 12px; border-radius:6px; }}
-QMenu::item:selected {{ background:{t['status_bg']}; }}
-QFrame#sectionHead {{ background:transparent; border-radius:6px; }}
-QFrame#sectionHead:hover {{ background:{t['status_bg']}; }}
-QFrame#toast {{ background:{t['card_alt']}; border:1px solid {t['line']}; border-radius:10px; }}
-QPushButton#rowDel {{ background:transparent; border:0; border-radius:6px; color:{t['faint']}; font-size:13px; }}
-QPushButton#rowDel:hover {{ background:{t['warn_bg']}; color:{t['warn_fg']}; }}
-QLabel#playerTime {{ color:#f3f6fc; font-size:12px; font-weight:500; background:transparent; }}
-QLabel#playerDur {{ color:#9caac0; font-size:12px; background:transparent; }}
+QLabel#playerTime {{ color:#FFFFFF; font-size:12px; font-weight:500; font-family:{MONO}; background:transparent; }}
+QLabel#playerDur {{ color:rgba(255,255,255,0.6); font-size:12px; font-family:{MONO}; background:transparent; }}
+QTabWidget::pane {{ border:0; }}
+QTabBar::tab {{ background:transparent; color:{t['muted']}; border:0; border-radius:9px; padding:7px 12px; margin:3px 2px;
+    font-size:12px; font-weight:500; }}
+QTabBar::tab:selected {{ background:{grad}; color:#FFFFFF; font-weight:600; }}
+QTabBar::tab:hover:!selected {{ color:{t['text']}; }}
+QPlainTextEdit {{ background:{t['hover']}; color:{t['text']}; border:1px solid {t['line']}; border-radius:12px;
+    padding:8px; font-family:{MONO}; font-size:12px; selection-background-color:{rgba(t['accent'], 0.35)}; }}
 QScrollBar:vertical {{ background:transparent; width:8px; margin:2px; }}
-QScrollBar::handle:vertical {{ background:{t['line']}; border-radius:3px; min-height:30px; }}
-QScrollBar::add-line, QScrollBar::sub-line {{ height:0; }}
+QScrollBar:horizontal {{ background:transparent; height:8px; margin:2px; }}
+QScrollBar::handle {{ background:{t['line']}; border-radius:3px; min-height:30px; min-width:30px; }}
+QScrollBar::add-line, QScrollBar::sub-line {{ height:0; width:0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background:transparent; }}
-QDialog {{ background:{t['card']}; }}
-QComboBox {{ background:{t['drop_bg']}; border:1px solid {t['line']}; border-radius:6px; padding:5px 8px; }}
-QCheckBox {{ background:transparent; }}
-QMessageBox {{ background:{t['card']}; }}
+QMenu {{ background:{t['menu']}; color:{t['text']}; border:1px solid {t['line']}; border-radius:10px; padding:4px; }}
+QMenu::item {{ padding:7px 26px 7px 12px; border-radius:6px; }}
+QMenu::item:selected {{ background:{t['hover']}; }}
+QToolTip {{ background:{t['menu']}; color:{t['text']}; border:1px solid {t['line']}; padding:4px 8px; }}
+QDialog, QMessageBox {{ background:{t['menu']}; }}
+QComboBox {{ background:{t['hover']}; color:{t['text']}; border:1px solid {t['line']}; border-radius:10px; padding:0 12px;
+    min-height:36px; font-size:13px; font-weight:500; }}
+QComboBox:hover {{ border:1px solid {t['line_hi']}; }}
+QComboBox::drop-down {{ border:0; width:28px; }}
+QComboBox::down-arrow {{ image:url({icon_file('chevD', t['muted'], 14)}); width:14px; height:14px; }}
+QComboBox QAbstractItemView {{ background:{t['menu']}; color:{t['text']}; border:1px solid {t['line']}; border-radius:8px;
+    padding:4px; outline:0; selection-background-color:{t['hover']}; selection-color:{t['text']}; }}
+QCheckBox {{ background:transparent; color:{t['text']}; spacing:10px; font-size:13px; }}
+QCheckBox::indicator {{ width:18px; height:18px; border-radius:6px; border:1px solid {t['line_hi']}; background:{t['hover']}; }}
+QCheckBox::indicator:checked {{ background:{t['accent']}; border:1px solid {t['accent']}; image:url({icon_file('check', '#FFFFFF', 14)}); }}
 {roles}
+{pills}
 """
+
+
+# ---------------------------------------------------------------- icons and decorations
+ICONS = {
+    "logo": '<path d="M6 15a6 6 0 0 1 12 0" stroke="C" stroke-width="2" stroke-linecap="round"/><rect x="4" y="15" width="16" height="4.5" rx="1.6" stroke="C" stroke-width="2"/><path d="M12 3.5v3M4.8 6.8l2 2M19.2 6.8l-2 2" stroke="C" stroke-width="2" stroke-linecap="round"/>',
+    "live": '<path d="M16 10l5-3v10l-5-3" stroke="C" stroke-width="1.8" stroke-linejoin="round"/><rect x="2.5" y="6" width="13.5" height="12" rx="2.5" stroke="C" stroke-width="1.8"/>',
+    "chart": '<path d="M5 20V12M10 20V6M15 20v-9M20 20V4" stroke="C" stroke-width="2" stroke-linecap="round"/>',
+    "sliders": '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" stroke="C" stroke-width="1.8" stroke-linecap="round"/>',
+    "upload": '<path d="M7 17.5H6.5a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 17.6 7.6 4.5 4.5 0 0 1 17.5 17.5H17" stroke="C" stroke-width="1.8" stroke-linecap="round"/><path d="M12 12v9M8.5 15.5L12 12l3.5 3.5" stroke="C" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>',
+    "play": '<path d="M8 5.5v13l10.5-6.5z" fill="C" stroke="C" stroke-width="1.5" stroke-linejoin="round"/>',
+    "pause": '<rect x="6.5" y="5" width="3.8" height="14" rx="1" fill="C"/><rect x="13.7" y="5" width="3.8" height="14" rx="1" fill="C"/>',
+    "max": '<path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M16 21h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" stroke="C" stroke-width="1.8" stroke-linecap="round"/>',
+    "chevR": '<path d="M9 18l6-6-6-6" stroke="C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
+    "chevL": '<path d="M15 18l-6-6 6-6" stroke="C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
+    "x": '<path d="M17 7L7 17M7 7l10 10" stroke="C" stroke-width="1.8" stroke-linecap="round"/>',
+    "chevD": '<path d="M6 9l6 6 6-6" stroke="C" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>',
+    "check": '<path d="M5 12.5l4.5 4.5L19 7.5" stroke="C" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>',
+}
+
+
+def icon_pixmap(name: str, color: str, size: int = 18) -> QPixmap:
+    """Render one of ``ICONS`` in ``color`` at ``size`` px (sharp on high-DPI screens)."""
+    svg = ('<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">'
+           f'{ICONS[name].replace("C", qc(color).name())}</svg>')
+    scale = 2
+    pm = QPixmap(size * scale, size * scale)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    QSvgRenderer(QByteArray(svg.encode())).render(p)
+    p.end()
+    pm.setDevicePixelRatio(scale)
+    return pm
+
+
+_ICON_DIR = Path(tempfile.gettempdir()) / "lampki_icons"
+
+
+def icon_file(name: str, color: str, size: int) -> str:
+    """PNG of one of ``ICONS`` on disk (style sheets need a file url); forward slashes for Qt."""
+    path = _ICON_DIR / f"{name}_{qc(color).name()[1:]}_{size}.png"
+    if not path.exists():
+        _ICON_DIR.mkdir(parents=True, exist_ok=True)
+        icon_pixmap(name, color, size).save(str(path))
+    return path.as_posix()
+
+
+def set_icon(btn: QPushButton, name: str, color: str, size: int = 18) -> None:
+    """Give a button one of ``ICONS``."""
+    btn.setIcon(QIcon(icon_pixmap(name, color, size)))
+    btn.setIconSize(QSize(size, size))
+
+
+def glow(w: QWidget, color: str, radius: int = 26, dy: int = 6, alpha: float = 0.45) -> None:
+    """Soft coloured light under a primary element (used sparingly)."""
+    e = QGraphicsDropShadowEffect(w)
+    e.setColor(qc(color, alpha))
+    e.setBlurRadius(radius)
+    e.setOffset(0, dy)
+    w.setGraphicsEffect(e)
+
+
+class Backdrop(QWidget):
+    """Window background: gradient and two soft glows (cached; rebuilt on resize and theme)."""
+
+    def __init__(self):
+        """Create the backdrop."""
+        super().__init__()
+        self.setObjectName("root")
+        self._cache: QPixmap | None = None
+
+    def invalidate(self) -> None:
+        """Rebuild the cached picture (theme change)."""
+        self._cache = None
+        self.update()
+
+    def _render(self) -> QPixmap:
+        w, h = max(1, self.width()), max(1, self.height())
+        pm = QPixmap(w, h)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        g = QLinearGradient(0, 0, w, h)
+        g.setColorAt(0, qc(T["bg0"]))
+        g.setColorAt(0.55, qc(T["bg1"]))
+        g.setColorAt(1, qc(T["bg2"]))
+        p.fillRect(0, 0, w, h, g)
+        for cx, cy, rx, col, a in ((w * 0.92, -h * 0.05, w * 0.42, T["glow1"], T["glow1_a"]),
+                                   (w * 0.02, h * 0.95, w * 0.38, T["glow2"], T["glow2_a"])):
+            rg = QRadialGradient(QPointF(cx, cy), rx)
+            rg.setColorAt(0, qc(col, a))
+            rg.setColorAt(1, qc(col, 0))
+            p.fillRect(0, 0, w, h, rg)
+        p.end()
+        return pm
+
+    def paintEvent(self, _):  # noqa: N802
+        """Draw the cached picture."""
+        if self._cache is None or self._cache.size() != self.size():
+            self._cache = self._render()
+        QPainter(self).drawPixmap(0, 0, self._cache)
+
+
+class Skyline(QWidget):
+    """Gdańsk skyline (town hall spire, St Mary's, the Crane) at the bottom of the side bar."""
+
+    SHAPES = [("r", 0, 150, 232, 20), ("p", [(0, 150), (0, 118), (8, 106), (16, 118), (16, 150)]),
+              ("p", [(16, 150), (16, 112), (26, 98), (36, 112), (36, 150)]),
+              ("p", [(36, 150), (36, 122), (44, 112), (52, 122), (52, 150)]), ("r", 56, 70, 16, 80),
+              ("p", [(56, 70), (64, 10), (72, 70)]), ("r", 62, 2, 4, 10), ("r", 78, 116, 22, 34),
+              ("p", [(78, 116), (89, 104), (100, 116)]), ("r", 104, 88, 56, 62),
+              ("p", [(104, 88), (132, 70), (160, 88)]), ("r", 144, 44, 24, 106), ("r", 142, 40, 5, 8),
+              ("r", 165, 40, 5, 8), ("r", 176, 112, 12, 38), ("r", 190, 86, 13, 64), ("r", 214, 86, 13, 64),
+              ("r", 202, 70, 13, 80), ("p", [(198, 70), (208.5, 54), (219, 70)])]
+
+    def __init__(self):
+        """Create the skyline."""
+        super().__init__()
+        self.setFixedHeight(130)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+
+    def paintEvent(self, _):  # noqa: N802
+        """Draw the silhouette scaled to the widget."""
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.scale(self.width() / 232, self.height() / 170)
+        p.setPen(Qt.NoPen)
+        p.setBrush(qc(T["sky"], T["sky_a"]))
+        path = QPainterPath()
+        path.setFillRule(Qt.WindingFill)
+        for s in self.SHAPES:
+            if s[0] == "r":
+                path.addRect(QRectF(*s[1:]))
+            else:
+                sub = QPainterPath(QPointF(*s[1][0]))
+                for pt in s[1][1:]:
+                    sub.lineTo(QPointF(*pt))
+                sub.closeSubpath()
+                path.addPath(sub)
+        p.drawPath(path)
 
 
 def bgr_to_qimage(frame) -> QImage:
@@ -361,11 +502,19 @@ class Bar(QWidget):
         y = (self.height() - self.h) / 2
         rad = self.h / 2
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(self.track or T["track_bg"]))
+        p.setBrush(qc(self.track or T["track_bg"]))
         p.drawRoundedRect(QRectF(0, y, self.width(), self.h), rad, rad)
         if self.value > 0:
-            p.setBrush(QColor(self.fill or T["accent"]))
+            g = QLinearGradient(0, 0, max(1, self.width() * self.value), 0)
+            g.setColorAt(0, qc(T["acc_end"] if self.fill is None else "#2563EB"))
+            g.setColorAt(1, qc(self.fill or T["acc2"]))
+            p.setBrush(g)
             p.drawRoundedRect(QRectF(0, y, self.width() * self.value, self.h), rad, rad)
+        if self.clickable:  # round knob, as in the design
+            x = min(max(6.0, self.width() * self.value), self.width() - 6.0)
+            p.setBrush(QColor("#FFFFFF"))
+            p.setPen(QPen(qc("#2563EB", 0.35), 3))
+            p.drawEllipse(QPointF(x, self.height() / 2), 6, 6)
 
     def mousePressEvent(self, e):  # noqa: N802
         """Seek to the clicked position."""
@@ -438,23 +587,23 @@ class Timeline(QWidget):
         left, w = self._track()
         top = 13 + 20 * len(self.alarms)
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(T["track_bg"]))
-        p.drawRoundedRect(QRectF(left, top, w, 28), 4, 4)
+        p.setBrush(qc(T["track_bg"]))
+        p.drawRoundedRect(QRectF(left, top, w, 28), 6, 6)
         f = QFont(self.font())
         f.setPixelSize(11)
         p.setFont(f)
         for i, (key, intervals) in enumerate(self.alarms.items()):
             y = 4 + 20 * i
-            p.setPen(QColor(T["muted"]))
+            p.setPen(qc(T["muted"]))
             p.drawText(QRectF(0, y, left - 8, 14), Qt.AlignVCenter | Qt.AlignRight, self.LABELS.get(key, key))
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(T["track_bg"]))
-            p.drawRoundedRect(QRectF(left, y, w, 14), 3, 3)
-            p.setBrush(QColor(type_color("police" if i == 0 else "fire")))
+            p.setBrush(qc(T["track_bg"]))
+            p.drawRoundedRect(QRectF(left, y, w, 14), 7, 7)
+            p.setBrush(qc(T["accent"] if i == 0 else T["amber"]))
             for span in intervals:
                 x0 = left + w * span["start_s"] / self.duration
                 x1 = min(left + w, max(x0 + 2, left + w * span["end_s"] / self.duration))
-                p.drawRoundedRect(QRectF(x0, y, x1 - x0, 14), 3, 3)
+                p.drawRoundedRect(QRectF(x0, y, x1 - x0, 14), 7, 7)
         lanes: list[float] = []          # greedy lane assignment so overlapping events stay visible
         placed = []
         for e in sorted(self.events, key=lambda e: e["start_s"]):
@@ -470,16 +619,19 @@ class Timeline(QWidget):
         for lane, e in placed:
             x0 = left + w * e["start_s"] / self.duration
             x1 = max(x0 + 6, left + w * e["end_s"] / self.duration)
-            p.setBrush(QColor(type_color(e["type"])))
+            p.setBrush(qc(T["ok"]))
             p.drawRoundedRect(QRectF(x0, top + lane * (lh + gap), min(x1, left + w) - x0, lh), min(4, lh / 2), min(4, lh / 2))
         x = left + w * min(1.0, self.pos_s / self.duration)
-        p.setBrush(QColor(T["playhead"]))
-        p.drawRect(QRectF(x - 1, 0, 2, top + 39))
+        p.setBrush(qc(T["playhead"]))
+        p.drawRoundedRect(QRectF(x - 1, 0, 2, top + 39), 1, 1)
+        p.drawEllipse(QPointF(x, 1.5), 3.5, 3.5)
         f.setPixelSize(10)
         p.setFont(f)
-        p.setPen(QColor(T["muted"]))
-        n = 5
+        p.setPen(qc(T["faint"]))
+        f.setFamilies(["JetBrains Mono", "Consolas"])
+        p.setFont(f)
         fm = QFontMetrics(f)
+        n = max(1, min(5, int(w // (fm.horizontalAdvance("00:00") + 24))))  # ticks never overlap
         for i in range(n + 1):
             t = self.duration * i / n
             s = mmss(t)
@@ -546,6 +698,10 @@ class VideoCanvas(QWidget):
         W, H = self.width(), self.height()
         clip.addRoundedRect(QRectF(0, 0, W, H + 12), 12, 12)
         p.setClipPath(clip)
+        if not self.window().isFullScreen():
+            clip = QPainterPath()
+            clip.addRoundedRect(QRectF(self.rect()).adjusted(0, 0, 0, 24), 20, 20)
+            p.setClipPath(clip)
         p.fillRect(self.rect(), QColor(OV_DARK))
         if self.img is None:
             return
@@ -623,18 +779,18 @@ class Player(QWidget):
         self.canvas.double_clicked.connect(self._fullscreen)
         lay.addWidget(self.canvas, 1)
         bar = frame("playerBar")
-        bar.setFixedHeight(48)
+        bar.setFixedHeight(56)
         bl = QHBoxLayout(bar)
         bl.setContentsMargins(18, 0, 18, 0)
         bl.setSpacing(14)
-        self.btn_play = QPushButton("▶")
+        self.btn_play = QPushButton()
         self.btn_play.setObjectName("playerBtn")
         self.btn_play.setFixedSize(36, 36)
         self.btn_play.setToolTip("Odtwórz / wstrzymaj (Spacja)")
         self.btn_play.setCursor(Qt.PointingHandCursor)
         self.btn_play.clicked.connect(self.toggle)
         self.lbl_t = label("00:00", "playerTime")
-        self.seekbar = Bar(3, PLAYER_TRACK, PLAYER_FILL, clickable=True)
+        self.seekbar = Bar(4, PLAYER_TRACK, PLAYER_FILL, clickable=True)
         self.seekbar.seek.connect(lambda f: self.seek_frame(int(f * max(1, self._count() - 1))))
         self.seekbar.setToolTip("Przewiń (← / → o 5 s)")
         self.lbl_d = label("00:00", "playerDur")
@@ -652,9 +808,9 @@ class Player(QWidget):
             group.addAction(act)
             act.triggered.connect(lambda _=False, v=sp: self.set_speed(v))
         self.btn_speed.setMenu(menu)
-        self.btn_full = QPushButton("⛶")
+        self.btn_full = QPushButton()
         self.btn_full.setObjectName("playerBtn")
-        self.btn_full.setStyleSheet("font-size:22px; font-weight:400;")
+        set_icon(self.btn_full, "max", "#FFFFFF", 16)
         self.btn_full.setCursor(Qt.PointingHandCursor)
         self.btn_full.setFixedSize(36, 36)
         self.btn_full.setToolTip("Pełny ekran (F)")
@@ -668,6 +824,11 @@ class Player(QWidget):
         bl.addSpacing(10)
         bl.addWidget(self.btn_full)
         lay.addWidget(bar)
+        self._play_icon(True)
+
+    def _play_icon(self, paused: bool) -> None:
+        """Play icon while paused, pause icon while playing."""
+        set_icon(self.btn_play, "play" if paused else "pause", "#FFFFFF", 16)
 
     def _count(self) -> int:
         return max(self.log.total_frames, len(self.log.frames)) if self.log else 1
@@ -684,7 +845,7 @@ class Player(QWidget):
         """Show the frames of a running analysis as they arrive."""
         self.load(log, first_frame=False)
         self.live, self.live_index, self.reviewing = True, -1, False
-        self.btn_play.setText("Ⅱ")
+        self._play_icon(False)
 
     def push_live(self, img: QImage, idx: int) -> None:
         """Show the newest analysed frame (unless the user is looking at an earlier one)."""
@@ -701,7 +862,7 @@ class Player(QWidget):
     def end_live(self) -> None:
         """The analysis has finished: switch to normal playback."""
         self.live, self.reviewing = False, False
-        self.btn_play.setText("▶")
+        self._play_icon(True)
         if self.cap is not None:
             self.cap.set(cv2.CAP_PROP_POS_FRAMES, self.index + 1)
 
@@ -732,7 +893,7 @@ class Player(QWidget):
             idx = min(idx, self.live_index)
             if not self.reviewing:
                 self.reviewing = True
-                self.btn_play.setText("▶")
+                self._play_icon(True)
                 self.live_paused.emit(True)
         self.cap.set(cv2.CAP_PROP_POS_FRAMES, max(0, idx))
         self.index = max(0, idx) - 1
@@ -748,7 +909,7 @@ class Player(QWidget):
         if self.live:
             paused = self.btn_play.text() == "Ⅱ"
             self.reviewing = paused
-            self.btn_play.setText("▶" if paused else "Ⅱ")
+            self._play_icon(paused)
             self.live_paused.emit(paused)
             return
         if self.timer.isActive():
@@ -757,13 +918,13 @@ class Player(QWidget):
             if self.index >= self._count() - 1:
                 self.seek_frame(0)
             self.timer.start(int(1000 / (self.log.fps * self.speed)))
-            self.btn_play.setText("Ⅱ")
+            self._play_icon(False)
 
     def pause(self) -> None:
         """Stop playback."""
         self.timer.stop()
         if not self.live:
-            self.btn_play.setText("▶")
+            self._play_icon(True)
 
     def set_speed(self, speed: float) -> None:
         """Playback speed of the analysed video (the live analysis always runs at the video pace)."""
@@ -827,6 +988,74 @@ class Player(QWidget):
         self.position.emit(t)
 
 
+class JsonHighlighter(QSyntaxHighlighter):
+    """Colours keys, strings, numbers and literals of the JSON view (theme colours at paint time)."""
+
+    RULES = ((r'"[^"]*"(?=\s*:)', "acc2"), (r':\s*"[^"]*"', "ok"), (r"-?\b\d+(\.\d+)?\b", "amber"),
+             (r"\b(true|false|null)\b", "red"))
+
+    def highlightBlock(self, text):  # noqa: N802
+        """Apply the rules to one line."""
+        for pattern, token in self.RULES:
+            fmt = QTextCharFormat()
+            fmt.setForeground(qc(T[token]))
+            for m in re.finditer(pattern, text):
+                start = m.start() + (text[m.start():m.end()].find('"') if token == "ok" else 0)
+                self.setFormat(start, m.end() - start, fmt)
+
+
+def challenge_json(line: str) -> str:
+    """One JSONL row in the output format of the challenge brief: ``emergency_active`` and ``vehicles``
+    (``confidence``, ``box_2d`` and the stretch-goal ``lightbar_box_2d``), with box lists on one line."""
+    d = json.loads(line)
+    vehicles = []
+    for v in d.get("vehicles") or []:
+        item = {"confidence": v.get("confidence"), "box_2d": v.get("box_2d")}
+        if v.get("lightbar_box_2d") is not None:
+            item["lightbar_box_2d"] = v["lightbar_box_2d"]
+        vehicles.append(item)
+    text = json.dumps({"emergency_active": bool(d.get("emergency_active")), "vehicles": vehicles},
+                      indent=2, ensure_ascii=False)
+    return re.sub(r"\[\s+([-\d.eE,\s]+?)\s+\]",
+                  lambda m: "[" + ", ".join(x.strip() for x in m.group(1).split(",")) + "]", text)
+
+
+_THUMBS: dict[tuple[str, float], QPixmap] = {}
+
+
+def thumbnail(path: Path, t: float, w: int = 96, h: int = 60) -> QPixmap:
+    """Rounded still of ``path`` at ``t`` seconds (cached; dark tile when the video cannot be read)."""
+    key = (str(path), round(t, 1))
+    if key not in _THUMBS:
+        img = None
+        try:
+            cap = cv2.VideoCapture(str(path))
+            cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, t) * 1000)
+            ok, fr = cap.read()
+            cap.release()
+            if ok:
+                img = bgr_to_qimage(fr)
+        except Exception:  # noqa: BLE001 - a missing thumbnail must not break the list
+            img = None
+        pm = QPixmap(w * 2, h * 2)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        clip = QPainterPath()
+        clip.addRoundedRect(QRectF(0, 0, w * 2, h * 2), 18, 18)
+        p.setClipPath(clip)
+        p.fillRect(pm.rect(), QColor(OV_DARK))
+        if img is not None:
+            sc = max(w * 2 / img.width(), h * 2 / img.height())
+            dw, dh = img.width() * sc, img.height() * sc
+            p.drawImage(QRectF((w * 2 - dw) / 2, (h * 2 - dh) / 2, dw, dh), img)
+        p.end()
+        pm.setDevicePixelRatio(2)
+        _THUMBS[key] = pm
+    return _THUMBS[key]
+
+
 class Clickable(QFrame):
     """Frame that emits ``clicked``."""
 
@@ -877,9 +1106,37 @@ class SettingsDialog(QDialog):
         """Create the dialog pre-filled with ``opts``."""
         super().__init__(parent)
         self.setWindowTitle("Ustawienia")
-        form = QFormLayout(self)
-        form.setContentsMargins(24, 24, 24, 16)
-        form.setSpacing(12)
+        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(24, 24, 24, 24)
+        card = frame("dialog")
+        card.setFixedWidth(440)
+        sh = QGraphicsDropShadowEffect(card)
+        sh.setColor(QColor(0, 0, 0, 120))
+        sh.setBlurRadius(40)
+        sh.setOffset(0, 12)
+        card.setGraphicsEffect(sh)
+        outer.addWidget(card)
+        v = QVBoxLayout(card)
+        v.setContentsMargins(24, 20, 20, 24)
+        v.setSpacing(0)
+        head = QHBoxLayout()
+        head.addWidget(label("Ustawienia", "dlgTitle"))
+        head.addStretch(1)
+        close = QPushButton()
+        close.setObjectName("rowDel")
+        close.setFixedSize(32, 32)
+        close.setCursor(Qt.PointingHandCursor)
+        close.setToolTip("Zamknij (Esc)")
+        set_icon(close, "x", T["muted"], 16)
+        close.clicked.connect(self.reject)
+        head.addWidget(close)
+        v.addLayout(head)
+        v.addSpacing(4)
+        v.addWidget(label("Zmiany obowiązują od następnej analizy.", "body12"))
+        v.addSpacing(20)
+
         avail = [d for d in ("NPU", "GPU", "CPU") if any(a.startswith(d) for a in devs)] or ["CPU"]
         self.det, self.app = QComboBox(), QComboBox()
         for c, key in ((self.det, "det_device"), (self.app, "app_device")):
@@ -890,16 +1147,46 @@ class SettingsDialog(QDialog):
         self.n.setCurrentText(str(opts["detect_every_n"]))
         self.video = QCheckBox("Zapisuj wideo z adnotacjami (output/app)")
         self.video.setChecked(opts["write_video"])
-        form.addRow(label("Urządzenie detektora", "body12"), self.det)
-        form.addRow(label("Urządzenie sieci typu i świateł", "body12"), self.app)
-        form.addRow(label("Detekcja co N klatek", "body12"), self.n)
-        form.addRow(self.video)
-        bb = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
-        bb.button(QDialogButtonBox.Save).setText("Zapisz")
-        bb.button(QDialogButtonBox.Cancel).setText("Anuluj")
-        bb.accepted.connect(self.accept)
-        bb.rejected.connect(self.reject)
-        form.addRow(bb)
+        for title, rows in (("URZĄDZENIA", (("Detektor pojazdów", "YOLO11n", self.det),
+                                            ("Sieć typu i świateł", "student + TCN", self.app))),
+                            ("ANALIZA", (("Detekcja co N klatek", "1 = każda klatka", self.n),))):
+            v.addWidget(label(title, "colHead"))
+            v.addSpacing(8)
+            for i, (name, hint, combo) in enumerate(rows):
+                if i:
+                    v.addWidget(hline())
+                r = QHBoxLayout()
+                r.setContentsMargins(0, 8, 0, 8)
+                col = QVBoxLayout()
+                col.setSpacing(2)
+                col.addWidget(label(name, "text13m"))
+                col.addWidget(label(hint, "small"))
+                r.addLayout(col, 1)
+                combo.setFixedWidth(132)
+                combo.setCursor(Qt.PointingHandCursor)
+                r.addWidget(combo)
+                v.addLayout(r)
+            v.addSpacing(16)
+        self.video.setCursor(Qt.PointingHandCursor)
+        v.addWidget(self.video)
+        v.addSpacing(24)
+        btns = QHBoxLayout()
+        btns.setSpacing(8)
+        btns.addStretch(1)
+        cancel = QPushButton("Anuluj")
+        cancel.setObjectName("secondary")
+        cancel.setFixedHeight(40)
+        cancel.setCursor(Qt.PointingHandCursor)
+        cancel.clicked.connect(self.reject)
+        save = QPushButton("Zapisz")
+        save.setObjectName("primary")
+        save.setFixedSize(112, 40)
+        save.setCursor(Qt.PointingHandCursor)
+        save.setDefault(True)
+        save.clicked.connect(self.accept)
+        btns.addWidget(cancel)
+        btns.addWidget(save)
+        v.addLayout(btns)
 
     def values(self) -> dict:
         """Selected options."""
@@ -960,6 +1247,13 @@ def elide_middle(text: str, w: QLabel, width: int) -> None:
     w.setToolTip(text)
 
 
+def plural(n: int) -> str:
+    """Polish plural of "wykrycie"."""
+    if n == 1:
+        return "wykrycie"
+    return "wykrycia" if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14 else "wykryć"
+
+
 def tabular(w: QWidget) -> QWidget:
     """Fixed-width digits for counters, clocks and FPS, so the text does not jitter while it changes."""
     f = w.font()
@@ -1016,8 +1310,7 @@ class MainWindow(QMainWindow):
         self.thread.start()
         self.preload_job.emit(dict(self.opts))  # compile and warm up the models right away
 
-        root = QWidget()
-        root.setObjectName("root")
+        self.backdrop = root = Backdrop()
         rl = QHBoxLayout(root)
         rl.setContentsMargins(0, 0, 0, 0)
         rl.setSpacing(0)
@@ -1053,21 +1346,27 @@ class MainWindow(QMainWindow):
     def _build_nav(self) -> QWidget:
         nav = QWidget()
         nav.setObjectName("nav")
-        nav.setFixedWidth(200)
+        nav.setAttribute(Qt.WA_StyledBackground, True)
+        nav.setFixedWidth(232)
         v = QVBoxLayout(nav)
-        v.setContentsMargins(12, 24, 12, 16)
-        v.setSpacing(4)
-        brand = label("LAmpki", "brand")
-        brand.setContentsMargins(14, 0, 0, 0)
-        v.addWidget(brand)
-        v.addSpacing(24)
+        v.setContentsMargins(16, 24, 16, 16)
+        v.setSpacing(6)
+        self.brand = label("", "brand")
+        self.brand.setAlignment(Qt.AlignCenter)
+        v.addWidget(self.brand)
+        v.addSpacing(28)
         self.nav_new = self._nav_item("Detekcja na żywo", lambda: self.go("analyze"),
                                       "Analiza nagrania na żywo (Ctrl+O wybiera plik)")
         self.nav_reports = self._nav_item("Wyniki analiz", self._show_last_report,
                                           "Przeanalizowane nagrania, parametry i JSON")
+        self.nav_settings = self._nav_item("Ustawienia", self._settings, "Urządzenia i opcje analizy")
+        self.nav_new.icon_name, self.nav_reports.icon_name, self.nav_settings.icon_name = "live", "chart", "sliders"
         v.addWidget(self.nav_new)
         v.addWidget(self.nav_reports)
+        v.addWidget(self.nav_settings)
         v.addStretch(1)
+        v.addWidget(Skyline())
+        v.addSpacing(8)
         seg = frame("seg")
         seg.setFixedHeight(36)
         sl = QHBoxLayout(seg)
@@ -1087,24 +1386,20 @@ class MainWindow(QMainWindow):
             self.theme_btns[mode] = b
         v.addWidget(seg)
         v.addSpacing(8)
-        foot = QHBoxLayout()
-        foot.setContentsMargins(4, 0, 4, 0)
-        settings = QPushButton("Ustawienia")
-        settings.setObjectName("navSmall")
-        settings.setStyleSheet("font-size:12px;")
-        settings.setCursor(Qt.PointingHandCursor)
-        settings.setFocusPolicy(Qt.TabFocus)
-        settings.clicked.connect(self._settings)
-        foot.addWidget(settings)
-        foot.addStretch(1)
-        foot.addWidget(label(APP_VERSION, "small"))
-        v.addLayout(foot)
+        ver = label(APP_VERSION, "small")
+        ver.setAlignment(Qt.AlignCenter)
+        v.addWidget(ver)
         return nav
+
+    def _nav_icons(self) -> None:
+        """Side-bar icons: white on the active item, muted otherwise."""
+        for b in (self.nav_new, self.nav_reports, self.nav_settings):
+            set_icon(b, b.icon_name, "#FFFFFF" if b.property("active") else T["muted"], 18)
 
     def _nav_item(self, text: str, fn, tip: str) -> QPushButton:
         b = QPushButton(text)
         b.setObjectName("navItem")
-        b.setFixedHeight(40)
+        b.setFixedHeight(46)
         b.setToolTip(tip)
         b.setCursor(Qt.PointingHandCursor)
         b.setFocusPolicy(Qt.TabFocus)
@@ -1136,17 +1431,19 @@ class MainWindow(QMainWindow):
         dl = QVBoxLayout(self.drop)
         dl.setSpacing(16)
         dl.addStretch(1)
-        icon = label("▷", "dropIcon")
-        icon.setFixedSize(64, 64)
+        icon = label("", "dropIcon")
+        icon.setFixedSize(72, 72)
         icon.setAlignment(Qt.AlignCenter)
-        icon.setContentsMargins(4, 0, 0, 0)  # optical centre of the play triangle
+        icon.setPixmap(icon_pixmap("upload", "#FFFFFF", 32))
+        glow(icon, "#2563EB", 36, 8, 0.55)
         dl.addWidget(icon, 0, Qt.AlignHCenter)
         dl.addSpacing(8)
         dl.addWidget(label("Upuść film tutaj", "h4"), 0, Qt.AlignHCenter)
         dl.addSpacing(8)
         pick = QPushButton("Wybierz plik")
         pick.setObjectName("primary")
-        pick.setFixedSize(160, 44)
+        pick.setFixedSize(168, 46)
+        glow(pick, "#2563EB", 26, 6, 0.45)
         pick.setToolTip("Wybierz plik (Ctrl+O)")
         pick.setCursor(Qt.PointingHandCursor)
         pick.clicked.connect(self.open_dialog)
@@ -1184,14 +1481,15 @@ class MainWindow(QMainWindow):
         bottom.addStretch(1)
         self.btn_report = QPushButton("Wyniki")
         self.btn_report.setObjectName("secondary")
-        self.btn_report.setFixedHeight(40)
+        self.btn_report.setFixedHeight(44)
         self.btn_report.setCursor(Qt.PointingHandCursor)
         self.btn_report.setToolTip("Wyniki tego nagrania")
         self.btn_report.clicked.connect(lambda: self.show_results(self.log) if self.log is not None else None)
         bottom.addWidget(self.btn_report)
         self.btn_reset = QPushButton("Nowe nagranie")
         self.btn_reset.setObjectName("primary")
-        self.btn_reset.setFixedSize(150, 40)
+        self.btn_reset.setFixedSize(160, 44)
+        glow(self.btn_reset, "#2563EB", 26, 6, 0.40)
         self.btn_reset.setCursor(Qt.PointingHandCursor)
         self.btn_reset.setToolTip("Zakończ i wybierz kolejny film (Esc przerywa analizę)")
         self.btn_reset.clicked.connect(self.reset)
@@ -1210,7 +1508,7 @@ class MainWindow(QMainWindow):
 
         # left: analysed recordings
         left = frame("card")
-        left.setFixedWidth(248)
+        left.setFixedWidth(296)
         lv = QVBoxLayout(left)
         lv.setContentsMargins(8, 16, 8, 8)
         lv.setSpacing(8)
@@ -1225,9 +1523,10 @@ class MainWindow(QMainWindow):
         self.rec_box.setStyleSheet("QWidget#eventsBox { background:transparent; }")
         self.rec_lay = QVBoxLayout(self.rec_box)
         self.rec_lay.setContentsMargins(0, 0, 0, 0)
-        self.rec_lay.setSpacing(2)
+        self.rec_lay.setSpacing(8)
         rs = QScrollArea()
         rs.setWidgetResizable(True)
+        rs.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         rs.setWidget(self.rec_box)
         rs.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background:transparent; }")
         lv.addWidget(rs, 1)
@@ -1291,37 +1590,83 @@ class MainWindow(QMainWindow):
         rh.addStretch(1)
         rh.addWidget(self._panel_btn("›", "Schowaj panel szczegółów", lambda: self._toggle_panel("right")))
         rv.addLayout(rh)
-        self.tabs = QTabWidget()
-        self.tabs.setDocumentMode(True)
-        self.tabs.tabBar().setDrawBase(False)
+        rv.addSpacing(8)
+        seg = frame("seg")
+        seg.setFixedHeight(40)
+        sg = QHBoxLayout(seg)
+        sg.setContentsMargins(3, 3, 3, 3)
+        sg.setSpacing(2)
+        self.tabs = QStackedWidget()
+        self.tab_btns = []
+        for i, text in enumerate(("Parametry", "JSON klatki")):
+            b = QPushButton(text)
+            b.setObjectName("segBtn")
+            b.setFixedHeight(32)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setFocusPolicy(Qt.TabFocus)
+            b.clicked.connect(lambda _=False, k=i: self.tabs.setCurrentIndex(k))
+            sg.addWidget(b)
+            self.tab_btns.append(b)
+        self.tabs.currentChanged.connect(self._on_tab)
+        rv.addWidget(seg)
 
         params = QWidget()
         params.setObjectName("eventsBox")
         params.setStyleSheet("QWidget#eventsBox { background:transparent; }")
         pv = QVBoxLayout(params)
-        pv.setContentsMargins(0, 16, 4, 0)
+        pv.setContentsMargins(0, 16, 6, 0)
         pv.setSpacing(16)
-        self.res_verdict = label("—", "pillNeu")
-        pv.addWidget(self.res_verdict, 0, Qt.AlignLeft)
+        self.res_banner = frame("verdictNeu")
+        bl = QHBoxLayout(self.res_banner)
+        bl.setContentsMargins(14, 12, 14, 12)
+        bl.setSpacing(12)
+        self.res_dot = QLabel()
+        self.res_dot.setObjectName("dotNeu")
+        self.res_dot.setFixedSize(10, 10)
+        bl.addWidget(self.res_dot, 0, Qt.AlignVCenter)
+        bc = QVBoxLayout()
+        bc.setSpacing(2)
+        self.res_verdict = label("—", "text13m")
+        self.res_verdict_sub = tabular(label("", "small"))
+        bc.addWidget(self.res_verdict)
+        bc.addWidget(self.res_verdict_sub)
+        bl.addLayout(bc, 1)
+        pv.addWidget(self.res_banner)
         self.kv = {}
-        groups = (("Wynik", (("vehicles", "Pojazdy służb"), ("lights", "Światła aktywne"))),
-                  ("Pierwszy alarm", (("alarm_v", "Pojazd uprzywilejowany"), ("alarm_l", "Światła ostrzegawcze"))),
-                  ("Nagranie", (("length", "Długość"), ("frames", "Klatki"), ("size", "Rozdzielczość"),
-                                ("fps", "Średni FPS"), ("method", "Metoda"))))
-        for title, rows in groups:
-            body = QWidget()
-            grid = QGridLayout(body)
-            grid.setContentsMargins(0, 0, 0, 0)
-            grid.setHorizontalSpacing(16)
-            grid.setVerticalSpacing(8)
-            for i, (key, text) in enumerate(rows):
-                grid.addWidget(label(text, "kvKey"), i, 0)
-                val = tabular(label("—", "kvVal"))
-                val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-                grid.addWidget(val, i, 1)
-                self.kv[key] = val
-            grid.setColumnStretch(0, 1)
-            pv.addWidget(self._section(title, body))
+        tiles = QWidget()
+        tg = QGridLayout(tiles)
+        tg.setContentsMargins(0, 0, 0, 0)
+        tg.setSpacing(8)
+        for i, (key, cap) in enumerate((("vehicles", "Pojazdy służb"), ("lights", "Światła aktywne"),
+                                        ("alarm_v", "Alarm · pojazd"), ("alarm_l", "Alarm · światła"))):
+            t = frame("tile")
+            tl_ = QVBoxLayout(t)
+            tl_.setContentsMargins(12, 10, 12, 10)
+            tl_.setSpacing(2)
+            tl_.addWidget(label(cap, "tileCap"))
+            val = tabular(label("—", "tileVal"))
+            tl_.addWidget(val)
+            self.kv[key] = val
+            tg.addWidget(t, i // 2, i % 2)
+        pv.addWidget(self._section("Podsumowanie", tiles))
+        body = QWidget()
+        kl = QVBoxLayout(body)
+        kl.setContentsMargins(0, 0, 0, 0)
+        kl.setSpacing(0)
+        for i, (key, text) in enumerate((("length", "Długość"), ("frames", "Klatki"), ("size", "Rozdzielczość"),
+                                         ("fps", "Średni FPS"), ("method", "Metoda"))):
+            if i:
+                kl.addWidget(hline())
+            r = QHBoxLayout()
+            r.setContentsMargins(0, 8, 0, 8)
+            r.addWidget(label(text, "kvKey"))
+            r.addStretch(1)
+            val = tabular(label("—", "kvVal"))
+            val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            r.addWidget(val)
+            kl.addLayout(r)
+            self.kv[key] = val
+        pv.addWidget(self._section("Nagranie", body))
         self.events_box = QWidget()
         self.events_lay = QVBoxLayout(self.events_box)
         self.events_lay.setContentsMargins(0, 0, 0, 0)
@@ -1332,36 +1677,34 @@ class MainWindow(QMainWindow):
         pv.addStretch(1)
         ps = QScrollArea()
         ps.setWidgetResizable(True)
+        ps.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         ps.setWidget(params)
         ps.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background:transparent; }")
-        self.tabs.addTab(ps, "Parametry")
+        self.tabs.addWidget(ps)
 
-        mono = QFontDatabase.systemFont(QFontDatabase.FixedFont)
         fj = QWidget()
         fv = QVBoxLayout(fj)
         fv.setContentsMargins(0, 16, 0, 0)
         fv.setSpacing(8)
-        self.json_frame_lbl = tabular(label("Klatka —", "small"))
-        fv.addWidget(self.json_frame_lbl)
+        jh = QHBoxLayout()
+        self.json_frame_lbl = tabular(label("Klatka —", "kvVal"))
+        self.json_frame_lbl.setMinimumWidth(170)
+        jh.addWidget(self.json_frame_lbl)
+        jh.addStretch(1)
+        self.json_frame_time = tabular(label("", "small"))
+        jh.addWidget(self.json_frame_time)
+        fv.addLayout(jh)
+        fv.addWidget(label("Format wyjścia z treści zadania: emergency_active, vehicles "
+                           "(confidence, box_2d, lightbar_box_2d).", "small", wrap=True))
         self.json_frame = QPlainTextEdit()
         self.json_frame.setReadOnly(True)
-        self.json_frame.setFont(mono)
+        self.json_frame.setLineWrapMode(QPlainTextEdit.NoWrap)
+        self.json_hl = JsonHighlighter(self.json_frame.document())
         fv.addWidget(self.json_frame, 1)
-        self.tabs.addTab(fj, "JSON klatki")
-
-        rj = QWidget()
-        rjv = QVBoxLayout(rj)
-        rjv.setContentsMargins(0, 16, 0, 0)
-        rjv.setSpacing(8)
-        self.json_report_lbl = label("", "small")
-        self.json_report_lbl.setWordWrap(True)
-        rjv.addWidget(self.json_report_lbl)
-        self.json_report = QPlainTextEdit()
-        self.json_report.setReadOnly(True)
-        self.json_report.setFont(mono)
-        rjv.addWidget(self.json_report, 1)
-        self.tabs.addTab(rj, "Raport JSON")
+        self.tabs.addWidget(fj)
+        rv.addSpacing(4)
         rv.addWidget(self.tabs, 1)
+        self._on_tab(0)
         self.right_strip = self._panel_strip("‹", "Pokaż szczegóły", lambda: self._toggle_panel("right"))
         row.addWidget(right)
         row.addWidget(self.right_strip)
@@ -1449,37 +1792,49 @@ class MainWindow(QMainWindow):
         for log in rows:
             r = Clickable()
             r.setObjectName("listRow")
-            r.setFixedHeight(56)
+            r.setFixedHeight(80)
             done = log.outputs.get("status") == "done"
             r.setCursor(Qt.PointingHandCursor if done else Qt.ArrowCursor)
             r.clicked.connect(lambda lg=log: self.show_results(lg) if lg.outputs.get("status") == "done" else None)
-            g = QGridLayout(r)
-            g.setContentsMargins(12, 8, 12, 8)
-            g.setHorizontalSpacing(8)
-            g.setVerticalSpacing(2)
+            h = QHBoxLayout(r)
+            h.setContentsMargins(8, 8, 4, 8)
+            h.setSpacing(12)
+            firsts = [v[0]["start_s"] for v in log.alarms.values() if v]
+            thumb = QLabel()
+            thumb.setFixedSize(96, 60)
+            thumb.setStyleSheet("background:transparent;")
+            thumb.setPixmap(thumbnail(log.path, min(firsts) + 0.5 if firsts else (log.duration_s or 0) * 0.3))
+            h.addWidget(thumb)
+            col = QVBoxLayout()
+            col.setSpacing(2)
             name = label("", "text13m")
-            elide_middle(log.path.name, name, 140)
-            g.addWidget(name, 0, 0)
-            g.addWidget(tabular(label(f"{when(log.added)}  ·  {mmss(log.duration_s)}", "small")), 1, 0)
+            elide_middle(log.path.name, name, 104)
+            col.addWidget(name)
+            meta = tabular(label(f"{when(log.added)} · {mmss(log.duration_s)}", "small"))
+            meta.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)  # row never wider than the list
+            col.addWidget(meta)
+            col.addSpacing(2)
             st = log.outputs.get("status", "running")
-            n = log.outputs.get("events")
+            n = log.outputs.get("events") or 0
             text, role, tip = {
-                "done": (f"✓ {n}", "pillOk", f"Zakończona · {n} {self._plural(n or 0)}"),
-                "cancelled": ("– Przerwana", "pillNeu", "Analiza przerwana"),
-                "error": ("! Błąd", "pillWarn", "Błąd analizy"),
-            }.get(st, ("● W toku", "pillSoft", "Analiza w toku"))
+                "done": (f"{n} {plural(n)}" if n else "Brak wykryć", "pillOk" if n else "pillNeu",
+                         f"Zakończona · {n} {self._plural(n)}"),
+                "cancelled": ("Przerwana", "pillNeu", "Analiza przerwana"),
+                "error": ("Błąd", "pillWarn", "Błąd analizy"),
+            }.get(st, ("W toku", "pillSoft", "Analiza w toku"))
             pill = label(text, role)
             pill.setToolTip(tip)
-            g.addWidget(pill, 0, 1, 2, 1, Qt.AlignRight | Qt.AlignVCenter)
+            col.addWidget(pill, 0, Qt.AlignLeft)
+            h.addLayout(col, 1)
             if st != "running":
-                rm = QPushButton("✕")
+                rm = QPushButton()
                 rm.setObjectName("rowDel")
                 rm.setFixedSize(28, 28)
+                set_icon(rm, "x", T["faint"], 14)
                 rm.setCursor(Qt.PointingHandCursor)
                 rm.setToolTip("Usuń z listy (Delete)")
                 rm.clicked.connect(lambda _=False, lg=log: self.delete_log(lg))
-                g.addWidget(rm, 0, 2, 2, 1, Qt.AlignVCenter)
-            g.setColumnStretch(0, 1)
+                h.addWidget(rm, 0, Qt.AlignTop)
             self.rec_lay.addWidget(r)
             self.rec_rows.append((r, log))
         self.rec_lay.addStretch(1)
@@ -1540,10 +1895,15 @@ class MainWindow(QMainWindow):
         events = log.events()
         summ = log.summary(events)
         found = summ["vehicles"] > 0
-        self.res_verdict.setObjectName("pillOk" if found else "pillNeu")
-        self.res_verdict.setText("✓  Wykryto pojazd uprzywilejowany" if found else "–  Nie wykryto pojazdu służb")
-        repolish(self.res_verdict)
         first = {k: (v[0]["start_s"] if v else None) for k, v in log.alarms.items()}
+        self.res_banner.setObjectName("verdictOk" if found else "verdictNeu")
+        self.res_dot.setObjectName("dotOk" if found else "dotNeu")
+        repolish(self.res_banner)
+        repolish(self.res_dot)
+        self.res_verdict.setText("Wykryto pojazd uprzywilejowany" if found else "Nie wykryto pojazdu służb")
+        starts = [t for t in first.values() if t is not None]
+        self.res_verdict_sub.setText(f"Pierwszy alarm {mmss(min(starts))} · {len(events)} {plural(len(events))}"
+                                     if starts else f"{len(events)} {plural(len(events))}")
         fps = log.outputs.get("pipeline_fps")
         w, h = log.size
         frames = max(log.total_frames, len(log.frames))
@@ -1578,8 +1938,6 @@ class MainWindow(QMainWindow):
                 self.frame_json = Path(jl).read_text(encoding="utf-8").splitlines()
         except OSError:
             pass
-        self.json_report.setPlainText(json.dumps(log.to_report(), indent=2, ensure_ascii=False))
-        self.json_report_lbl.setText(log.outputs.get("report", ""))
         self.player.load(log)
         self._fit_report_video()
         QTimer.singleShot(0, self._sync_timeline)
@@ -1692,17 +2050,29 @@ class MainWindow(QMainWindow):
         if self.stack.currentIndex() == 1 and self.result_log is not None:
             self.delete_log(self.result_log)
 
+    def _on_tab(self, idx: int) -> None:
+        """Highlight the selected tab of the details panel."""
+        for i, b in enumerate(self.tab_btns):
+            b.setProperty("selected", i == idx)
+            repolish(b)
+        if idx == 1 and self.result_log is not None:
+            self._show_frame_json(self.player.index)
+
     def _show_frame_json(self, idx: int) -> None:
         tot = len(self.frame_json)
         if not tot:
-            self.json_frame_lbl.setText("Brak pliku JSONL dla tego nagrania")
+            self.json_frame_lbl.setText("Brak pliku JSONL")
+            self.json_frame_time.setText("")
             self.json_frame.setPlainText("")
             return
         idx = max(0, min(idx, tot - 1))
         self.json_frame_lbl.setText(f"Klatka {idx + 1} / {tot}")
         try:
-            self.json_frame.setPlainText(json.dumps(json.loads(self.frame_json[idx]), indent=2, ensure_ascii=False))
+            ts = json.loads(self.frame_json[idx]).get("timestamp_ms")
+            self.json_frame_time.setText("" if ts is None else f"{mmss(ts / 1000)}.{int(ts) % 1000 // 10:02d}")
+            self.json_frame.setPlainText(challenge_json(self.frame_json[idx]))
         except ValueError:
+            self.json_frame_time.setText("")
             self.json_frame.setPlainText(self.frame_json[idx])
 
     def _on_position(self, t: float) -> None:
@@ -1727,6 +2097,7 @@ class MainWindow(QMainWindow):
         for b, on in ((self.nav_new, page == "analyze"), (self.nav_reports, page == "results")):
             b.setProperty("active", on)
             repolish(b)
+        self._nav_icons()
 
     def set_theme(self, mode: str) -> None:
         """Apply the system theme (``auto``) or a fixed light / dark palette."""
@@ -1735,6 +2106,11 @@ class MainWindow(QMainWindow):
         T.clear()
         T.update(THEMES[name])
         QApplication.instance().setStyleSheet(qss())
+        self.backdrop.invalidate()
+        self.brand.setText(f"<span style='color:{T['acc2']}'>LA</span>mpki")
+        self._nav_icons()
+        self.json_hl.rehighlight()
+        self._refresh_recent()
         for m, b in self.theme_btns.items():
             b.setProperty("selected", m == mode)
             repolish(b)
@@ -1934,11 +2310,13 @@ class MainWindow(QMainWindow):
 
 def main() -> int:
     """Start the desktop app."""
-    parser = argparse.ArgumentParser(description="Uruchom RESCUE LENS z modelem tcn_lab.")
+    parser = argparse.ArgumentParser(description="Uruchom LAmpki z modelem tcn_lab.")
     parser.add_argument("video", nargs="?", help="nagranie do analizy")
     args = parser.parse_args()
     app = QApplication([sys.argv[0]])
     app.setApplicationName("LAmpki")
+    for ttf in sorted(FONTS_DIR.glob("*.ttf")):  # bundled Inter and JetBrains Mono (SIL OFL)
+        QFontDatabase.addApplicationFont(str(ttf))
     font = QFont("Inter")
     font.setPixelSize(13)
     app.setFont(font)
