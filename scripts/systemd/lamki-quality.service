@@ -1,0 +1,16 @@
+# Retrain, tune and test variant A with the manual light labels (training/quality_run.py).
+# User service: installed by scripts/systemd/install.sh, started on demand
+# (systemctl --user start lamki-quality, or the button in training/label_lights.py).
+[Unit]
+Description=LAmki: retrain + tune + test variant A with manual light labels
+
+[Service]
+Type=oneshot
+WorkingDirectory=@REPO@
+Environment=PYTHONPATH=@REPO@
+Environment=OCL_ICD_VENDORS=/nonexistent
+Environment=PYTHONUNBUFFERED=1
+ExecStart=@REPO@/.venv/bin/python -m training.quality_run $LAMKI_QUALITY_ARGS
+ExecStopPost=-/usr/bin/notify-send "LAmki" "Quality run finished (${SERVICE_RESULT}); see reports/runs/"
+Nice=10
+TimeoutStartSec=infinity

@@ -25,13 +25,32 @@ from ev_pipeline.video_io import VideoSource
 from training.build_sequences import iou
 
 
-def clips_of(data: Path, split: str) -> list[tuple[str, str, str]]:
+LIGHT_LABELS = Path("labels/light_state_long.csv")
+
+
+def load_light_labels(path: Path = LIGHT_LABELS) -> dict[str, str]:
+    """Manual light-state labels of long clips (``training/label_lights.py``), if present."""
+    if not path.exists():
+        return {}
+    with open(path, newline="") as fh:
+        return {r["id"]: r["label"] for r in csv.DictReader(fh)}
+
+
+def long_clip_kind(row: dict, labels: dict[str, str]) -> str:
+    """``positive`` (lights on), ``inactive`` (emergency vehicle, lights off) or ``unknown``."""
+    if row["sygnaly_pojazdu"] == "active" or labels.get(row["id"]) == "active":
+        return "positive"
+    return "inactive" if labels.get(row["id"]) == "inactive" else "unknown"
+
+
+def clips_of(data: Path, split: str, labels: dict[str, str] | None = None) -> list[tuple[str, str, str]]:
     """``(id, path, kind)`` of the long clips and intersections of a split."""
+    labels = load_light_labels() if labels is None else labels
     with open(data / "wideo/dlugie/manifest.csv", newline="") as fh:
         long_rows = [r for r in csv.DictReader(fh) if r["podzial"] == split]
     with open(data / "wideo/skrzyzowania/manifest.csv", newline="") as fh:
         int_rows = [r for r in csv.DictReader(fh) if r["podzial"] == split]
-    out = [(r["id"], r["plik"], "positive" if r["sygnaly_pojazdu"] == "active" else "unknown") for r in long_rows]
+    out = [(r["id"], r["plik"], long_clip_kind(r, labels)) for r in long_rows]
     return out + [(r["id"], r["plik"], "negative") for r in int_rows]
 
 
@@ -88,7 +107,7 @@ def simulate(rec: dict, thr: float, attack: int, release: int, min_updates: int)
 
 def metrics(recs: dict, params: tuple, annotations: dict, min_alarm_frames: int = 3) -> dict:
     """Clip recall, false alarms, time to alarm and localisation recall of one parameter set."""
-    pos, neg, ttal, fa_events, neg_s, hits, total = [], [], [], 0, 0.0, 0, 0
+    pos, neg, inactive, ttal, fa_events, neg_s, hits, total = [], [], [], [], 0, 0.0, 0, 0
     for cid, rec in recs.items():
         act = simulate(rec, *params)
         alarm = np.array([len(a) > 0 for a in act])
@@ -110,12 +129,15 @@ def metrics(recs: dict, params: tuple, annotations: dict, min_alarm_frames: int 
                     gt = [obj["xyxy_norm"][0] * w, obj["xyxy_norm"][1] * h, obj["xyxy_norm"][2] * w, obj["xyxy_norm"][3] * h]
                     total += 1
                     hits += any(iou(rec["boxes"][f][t], gt) >= 0.3 for t in act[f])
+        elif rec["kind"] == "inactive":
+            inactive.append(first is not None)
         elif rec["kind"] == "negative":
             neg.append(first is not None)
             fa_events += int(np.sum(np.diff(alarm.astype(int)) == 1) + (alarm[0] if len(alarm) else 0))
             neg_s += rec["n"] / rec["fps"]
     return {"clip_recall": float(np.mean(pos)), "neg_clip_fa": float(np.mean(neg)), "fa_events_per_min": fa_events / max(neg_s / 60, 1e-6),
-            "median_ttal_s": float(np.median(ttal)) if ttal else None, "loc_recall": hits / max(total, 1), "n_pos": len(pos), "n_neg": len(neg)}
+            "median_ttal_s": float(np.median(ttal)) if ttal else None, "loc_recall": hits / max(total, 1), "n_pos": len(pos), "n_neg": len(neg),
+            "inactive_fa": float(np.mean(inactive)) if inactive else 0.0, "n_inactive": len(inactive)}
 
 
 def search(args: argparse.Namespace) -> None:
@@ -130,8 +152,10 @@ def search(args: argparse.Namespace) -> None:
     rows = []
     for params in grid:
         m = metrics(recs, tuple(params), annotations)
-        # Objective: clip recall, penalised by false alarms on ordinary traffic.
-        m["objective"] = m["clip_recall"] - args.fa_weight * m["neg_clip_fa"] - 0.05 * m["fa_events_per_min"] + 0.1 * m["loc_recall"]
+        # Objective: clip recall, penalised by false alarms on ordinary traffic and on
+        # emergency vehicles with lights off (manual labels, if any).
+        m["objective"] = (m["clip_recall"] - args.fa_weight * (m["neg_clip_fa"] + m["inactive_fa"])
+                          - 0.05 * m["fa_events_per_min"] + 0.1 * m["loc_recall"])
         rows.append((dict(zip(("threshold", "attack", "release", "min_updates"), map(float, params))), m))
     rows.sort(key=lambda r: -r[1]["objective"])
     for p, m in rows[:10]:

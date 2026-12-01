@@ -26,3 +26,7 @@ test_videos/*
 models/student_last.pt
 *.mp4
 *.errors.txt
+
+# Smoke runs of training/quality_run.py
+reports/runs/*_smoke/
+models/*_smoke.*
