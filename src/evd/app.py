@@ -20,15 +20,15 @@ from datetime import datetime
 from pathlib import Path
 
 # Qt must be imported BEFORE cv2 (opencv-python sets its own Qt plugin path)
-from PySide6.QtCore import QByteArray, QEasingCurve, QUrl, QObject, QPoint, QPointF, QRectF, QVariantAnimation, QSize, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import (QAction, QActionGroup, QColor, QDesktopServices, QFont, QFontDatabase, QFontMetrics, QIcon, QImage,
-                           QSyntaxHighlighter, QTextCharFormat,
+from PySide6.QtCore import QByteArray, QEasingCurve, QObject, QPoint, QPointF, QRectF, QVariantAnimation, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import (QAction, QActionGroup, QColor, QFont, QFontDatabase, QFontMetrics, QIcon, QImage,
+                           QSyntaxHighlighter, QTextCharFormat, QTextCursor, QTextFormat,
                            QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient,
                            QResizeEvent)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileDialog,
                                QFrame, QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox,
-                               QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QToolTip,
+                               QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTextEdit, QToolTip,
                                QVBoxLayout, QWidget)
 
 _qt_plugin_env = os.environ.get("QT_QPA_PLATFORM_PLUGIN_PATH")
@@ -226,6 +226,7 @@ ICONS = {
     "chevR": '<path d="M9 18l6-6-6-6" stroke="C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
     "chevL": '<path d="M15 18l-6-6 6-6" stroke="C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
     "x": '<path d="M17 7L7 17M7 7l10 10" stroke="C" stroke-width="1.8" stroke-linecap="round"/>',
+    "json": '<path d="M8 4H7a2 2 0 0 0-2 2v4a2 2 0 0 1-2 2 2 2 0 0 1 2 2v4a2 2 0 0 0 2 2h1M16 4h1a2 2 0 0 1 2 2v4a2 2 0 0 0 2 2 2 2 0 0 0-2 2v4a2 2 0 0 1-2 2h-1" stroke="C" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>',
     "chevD": '<path d="M6 9l6 6 6-6" stroke="C" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>',
     "check": '<path d="M5 12.5l4.5 4.5L19 7.5" stroke="C" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>',
 }
@@ -764,7 +765,7 @@ class VideoCanvas(QWidget):
             p.setPen(QPen(QColor(color), 2))
             p.drawRoundedRect(r, 4, 4)
             name = TYPE_NAMES.get(o["type"], "Pojazd uprzywilejowany")
-            text = f"{name}  ·  {o['ep'] * 100:.0f}%" if o["type"] else name
+            text = f"{name}  ·  {o['ep']:.2f}" if o["type"] else name
             ly = r.top() - 34 if r.top() > 40 else r.bottom() + 6
             _pill(p, r.left(), ly, text, color if o["active"] else "#263246",
                   OV_OK_TEXT if o["active"] else OV_NEU, 11, QFont.DemiBold, pad=9)
@@ -782,7 +783,7 @@ class VideoCanvas(QWidget):
                     p.drawLine(QPointF(b.right(), b.center().y()), QPointF(lx - 2, b.center().y()))
                     p.drawLine(QPointF(lx - 2, b.center().y()), QPointF(lx - 2, ly2))
                     p.drawLine(QPointF(lx - 2, ly2), QPointF(lx + 6, ly2))
-                    _pill(p, min(lx + 6, W - 190), ly2 - 14, f"Światła aktywne · {conf * 100:.0f}%", OV_BAR,
+                    _pill(p, min(lx + 6, W - 190), ly2 - 14, f"Światła aktywne · {conf:.2f}", OV_BAR,
                           OV_BAR_TEXT, 11, QFont.DemiBold, pad=12, height=29)
         _pill(p, ox + 16, oy + 16, self.caption, OV_DARK, "#f3f6fc", 10, QFont.Medium, pad=11, height=27, radius=5)
         # alarm states are shown next to the video (results) or not at all; the picture stays clean
@@ -1317,6 +1318,123 @@ class DropZone(QFrame):
                 break
 
 
+class _Gutter(QWidget):
+    """Left margin of ``JsonView`` with the frame numbers."""
+
+    def __init__(self, view: "JsonView"):
+        """Attach to ``view``."""
+        super().__init__(view)
+        self.view = view
+
+    def sizeHint(self):  # noqa: N802
+        """Width needed for the longest label."""
+        return QSize(self.view.gutter_width(), 0)
+
+    def paintEvent(self, e):  # noqa: N802
+        """Delegate painting to the view."""
+        self.view.paint_gutter(e)
+
+
+class JsonView(QPlainTextEdit):
+    """Read-only JSONL view; every line is labelled with its frame number ("Klatka N")."""
+
+    def __init__(self):
+        """Create an empty view."""
+        super().__init__()
+        self.setReadOnly(True)
+        self.setLineWrapMode(QPlainTextEdit.NoWrap)
+        self.gutter = _Gutter(self)
+        self.blockCountChanged.connect(lambda _n: self.setViewportMargins(self.gutter_width(), 0, 0, 0))
+        self.updateRequest.connect(self._scroll_gutter)
+        self.setViewportMargins(self.gutter_width(), 0, 0, 0)
+
+    def gutter_width(self) -> int:
+        """Width of the frame-number margin."""
+        fm = self.fontMetrics()
+        return 36 + fm.horizontalAdvance(f"Klatka {max(1, self.blockCount())}")
+
+    def _scroll_gutter(self, rect, dy) -> None:
+        if dy:
+            self.gutter.scroll(0, dy)
+        else:
+            self.gutter.update(0, rect.y(), self.gutter.width(), rect.height())
+
+    def changeEvent(self, e):  # noqa: N802
+        """The style sheet sets the font after construction: resize the margin then."""
+        super().changeEvent(e)
+        if e.type() in (e.Type.FontChange, e.Type.StyleChange):
+            self.setViewportMargins(self.gutter_width(), 0, 0, 0)
+
+    def showEvent(self, e):  # noqa: N802
+        """Final font is known once shown."""
+        super().showEvent(e)
+        self.setViewportMargins(self.gutter_width(), 0, 0, 0)
+
+    def resizeEvent(self, e):  # noqa: N802
+        """Keep the margin beside the text."""
+        super().resizeEvent(e)
+        cr = self.contentsRect()
+        self.gutter.setGeometry(cr.left(), cr.top(), self.gutter_width(), cr.height())
+
+    def paint_gutter(self, e) -> None:
+        """Draw "Klatka N" next to each visible line."""
+        p = QPainter(self.gutter)
+        p.fillRect(e.rect(), qc(T["hover"]))
+        p.setPen(qc(T["faint"]))
+        p.setFont(self.font())
+        block = self.firstVisibleBlock()
+        top = self.blockBoundingGeometry(block).translated(self.contentOffset()).top()
+        h = self.fontMetrics().height()
+        while block.isValid() and top <= e.rect().bottom():
+            if block.isVisible():
+                p.drawText(QRectF(0, top, self.gutter.width() - 14, h), Qt.AlignRight | Qt.AlignVCenter,
+                           f"Klatka {block.blockNumber() + 1}")
+            top += self.blockBoundingRect(block).height()
+            block = block.next()
+
+
+class JsonDialog(QDialog):
+    """Whole per-frame JSON file (JSONL, one line per frame) on the full screen; the current frame is marked."""
+
+    def __init__(self, parent, path: Path, lines: list[str], current: int):
+        """Show ``lines`` of ``path`` and scroll to the line of frame ``current``."""
+        super().__init__(parent)
+        self.setWindowTitle(f"JSON klatek – {path.name}")
+        self.setStyleSheet(f"QDialog {{ background:{T['menu']}; }}")
+        v = QVBoxLayout(self)
+        v.setContentsMargins(24, 20, 24, 24)
+        v.setSpacing(12)
+        head = QHBoxLayout()
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        col.addWidget(label(path.name, "dlgTitle"))
+        col.addWidget(label(f"{len(lines)} klatek, jedna linia JSON na klatkę, zapisany w {path.parent}", "body12"))
+        head.addLayout(col, 1)
+        close = QPushButton("Zamknij")
+        close.setObjectName("secondary")
+        close.setFixedHeight(40)
+        close.setCursor(Qt.PointingHandCursor)
+        close.setToolTip("Zamknij (Esc)")
+        close.clicked.connect(self.accept)
+        head.addWidget(close, 0, Qt.AlignTop)
+        v.addLayout(head)
+        text = JsonView()
+        text.setStyleSheet("font-size:13px;")
+        self.hl = JsonHighlighter(text.document())
+        text.setPlainText("\n".join(lines))
+        v.addWidget(text, 1)
+        if 0 <= current < len(lines):   # mark and show the frame that is on screen
+            block = text.document().findBlockByNumber(current)
+            sel = QTextEdit.ExtraSelection()
+            sel.format.setBackground(qc(T["accent"], 0.22))
+            sel.format.setProperty(QTextFormat.FullWidthSelection, True)
+            sel.cursor = QTextCursor(block)
+            text.setExtraSelections([sel])
+            text.setTextCursor(QTextCursor(block))
+            text.centerCursor()
+        text.horizontalScrollBar().setValue(0)   # lines start at their beginning
+
+
 class SettingsDialog(QDialog):
     """Device settings (apply to the next analysis)."""
 
@@ -1729,7 +1847,7 @@ class MainWindow(QMainWindow):
         self.rec_box.setObjectName("eventsBox")
         self.rec_box.setStyleSheet("QWidget#eventsBox { background:transparent; }")
         self.rec_lay = QVBoxLayout(self.rec_box)
-        self.rec_lay.setContentsMargins(0, 0, 0, 0)
+        self.rec_lay.setContentsMargins(0, 0, 6, 0)   # room for the scroll bar: rows never run under it
         self.rec_lay.setSpacing(4)
         rs = QScrollArea()
         rs.setWidgetResizable(True)
@@ -1797,22 +1915,8 @@ class MainWindow(QMainWindow):
         pv = QVBoxLayout(params)
         pv.setContentsMargins(0, 4, 8, 8)
         pv.setSpacing(16)
-        self.res_banner = frame("verdictNeu")
-        bl = QHBoxLayout(self.res_banner)
-        bl.setContentsMargins(14, 12, 14, 12)
-        bl.setSpacing(12)
-        self.res_dot = QLabel()
-        self.res_dot.setObjectName("dotNeu")
-        self.res_dot.setFixedSize(10, 10)
-        bl.addWidget(self.res_dot, 0, Qt.AlignVCenter)
-        bc = QVBoxLayout()
-        bc.setSpacing(2)
-        self.res_verdict = label("—", "text13m")
-        self.res_verdict_sub = tabular(label("", "small"))
-        bc.addWidget(self.res_verdict)
-        bc.addWidget(self.res_verdict_sub)
-        bl.addLayout(bc, 1)
-        self.res_banner.hide()   # the indicators below already say it
+        self.kv = {}
+
         fj = QWidget()
         fv = QVBoxLayout(fj)
         fv.setContentsMargins(0, 0, 0, 0)
@@ -1835,19 +1939,26 @@ class MainWindow(QMainWindow):
         self.json_frame.setToolTip("Wyjście pipeline'u dla bieżącej klatki, w formacie z treści zadania")
         self.json_hl = JsonHighlighter(self.json_frame.document())
         fv.addWidget(self.json_frame)
-        self.json_section = self._section("JSON klatki", fj)
-        pv.addWidget(self.json_section)
-        self.kv = {}
-        tiles = QWidget()
-        tg = QGridLayout(tiles)
-        tg.setContentsMargins(0, 0, 0, 0)
-        tg.setSpacing(8)
+        self.btn_json = QPushButton("  Cały JSON nagrania")
+        self.btn_json.setObjectName("secondary")
+        self.btn_json.setFixedHeight(38)
+        self.btn_json.setCursor(Qt.PointingHandCursor)
+        self.btn_json.setToolTip("Pokaż cały zapisany plik JSONL (wszystkie klatki) na pełnym ekranie")
+        self.btn_json.clicked.connect(self._open_json)
+        fv.addWidget(self.btn_json)
+        pv.addWidget(self._section("JSON klatki", fj))
+
+        fps_box = QWidget()
+        fg = QGridLayout(fps_box)
+        fg.setContentsMargins(0, 0, 0, 0)
+        fg.setSpacing(8)
         for i, (key, cap, tip) in enumerate((
-                ("fps", "Przepustowość", "Pipeline Throughput: średnia liczba klatek na sekundę całego pipeline'u"),
-                ("first", "Pierwszy alarm", "Pierwsza klatka z emergency_active: true"),
-                ("ttal", "Czas do alarmu", "Od pierwszego wykrycia pojazdu służb do emergency_active: true "
-                                           "(przybliżenie Time-to-Alert)"),
-                ("active", "Klatki z alarmem", "Klatki z emergency_active: true / wszystkie klatki"))):
+                ("fps_now", "Ta klatka", "pipeline_fps zapisane w JSON bieżącej klatki"),
+                ("fps", "Średnio", "Średnia liczba klatek na sekundę całego pipeline'u (Pipeline Throughput)"),
+                ("fps_min", "Minimum", "Najwolniejsza klatka nagrania"),
+                ("fps_max", "Maksimum", "Najszybsza klatka nagrania"),
+                ("frames", "Liczba klatek", "Wszystkie klatki nagrania"),
+                ("src_fps", "FPS nagrania", "Liczba klatek na sekundę zapisana w pliku wideo"))):
             t = frame("tile")
             t.setToolTip(tip)
             tl_ = QVBoxLayout(t)
@@ -1856,78 +1967,16 @@ class MainWindow(QMainWindow):
             tl_.addWidget(label(cap, "tileCap"))
             val = tabular(label("—", "tileVal"))
             tl_.addWidget(val)
-            sub = tabular(label("", "small"))
-            tl_.addWidget(sub)
             self.kv[key] = val
-            self.kv[key + "_sub"] = sub
-            tg.addWidget(t, i // 2, i % 2)
-        pv.addWidget(self._section("Wskaźniki", tiles))
-
-
-        self.events_box = QWidget()
-        self.events_lay = QVBoxLayout(self.events_box)
-        self.events_lay.setContentsMargins(0, 0, 0, 0)
-        self.events_lay.setSpacing(8)
-        self.events_section = self._section("Wykrycia", self.events_box)
-        self.events_section.setToolTip("Kliknij wykrycie, aby przejść do tego momentu")
-        pv.addWidget(self.events_section)
-
-        body = QWidget()
-        kl = QVBoxLayout(body)
-        kl.setContentsMargins(0, 0, 0, 0)
-        kl.setSpacing(0)
-        for i, (key, text) in enumerate((("lightbar", "Klatki z lightbar_box_2d"), ("length", "Długość · klatki"),
-                                         ("size", "Rozdzielczość"), ("device", "Urządzenia (OpenVINO)"),
-                                         ("method", "Model"))):
-            if i:
-                kl.addWidget(hline())
-            r = QHBoxLayout()
-            r.setContentsMargins(0, 8, 0, 8)
-            r.addWidget(label(text, "kvKey"))
-            r.addStretch(1)
-            val = tabular(label("—", "kvVal"))
-            val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            r.addWidget(val)
-            kl.addLayout(r)
-            self.kv[key] = val
-        pv.addWidget(self._section("Nagranie", body))
-
-        files = QWidget()
-        fl = QVBoxLayout(files)
-        fl.setContentsMargins(0, 0, 0, 0)
-        fl.setSpacing(0)
-        self.out_rows = {}
-        for i, (key, text, tip) in enumerate((("annotated_video", "Wideo z adnotacjami", "Wideo z ramkami i FPS"),
-                                              ("frames_jsonl", "JSON klatek (JSONL)", "Jedna linia JSON na klatkę"),
-                                              ("report", "Raport nagrania", "Podsumowanie całego nagrania"))):
-            if i:
-                fl.addWidget(hline())
-            r = QHBoxLayout()
-            r.setContentsMargins(0, 8, 0, 8)
-            k = label(text, "kvKey")
-            k.setToolTip(tip)
-            r.addWidget(k)
-            r.addStretch(1)
-            val = label("—", "kvVal")
-            val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            r.addWidget(val)
-            fl.addLayout(r)
-            self.out_rows[key] = val
-        fl.addSpacing(8)
-        self.btn_folder = QPushButton("Pokaż w folderze")
-        self.btn_folder.setObjectName("secondary")
-        self.btn_folder.setFixedHeight(36)
-        self.btn_folder.setCursor(Qt.PointingHandCursor)
-        self.btn_folder.setToolTip(str(ROOT / "output" / "app"))
-        self.btn_folder.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(ROOT / "output" / "app"))))
-        fl.addWidget(self.btn_folder)
-        pv.addWidget(self._section("Pliki wyjściowe", files))
+            fg.addWidget(t, i // 2, i % 2)
+        pv.addWidget(self._section("FPS pipeline'u", fps_box))
         pv.addStretch(1)
         ps = QScrollArea()
         ps.setWidgetResizable(True)
         ps.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         ps.setWidget(params)
         ps.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background:transparent; }")
+        self.events_lay = QVBoxLayout()   # detection cards are no longer shown; kept for the playback highlight
         self.res_right.body_lay.addWidget(ps, 1)
         row.addWidget(self.res_right)
         self.event_cards: list[tuple[QFrame, dict]] = []
@@ -1978,25 +2027,26 @@ class MainWindow(QMainWindow):
         for log in rows:
             r = ListRow()
             r.setObjectName("listRow")
-            r.setFixedHeight(78)
+            r.setFixedHeight(70)
             done = log.outputs.get("status") == "done"
             r.setCursor(Qt.PointingHandCursor if done else Qt.ArrowCursor)
             r.clicked.connect(lambda lg=log: self.show_results(lg) if lg.outputs.get("status") == "done" else None)
             h = QHBoxLayout(r)
-            h.setContentsMargins(8, 8, 8, 8)
-            h.setSpacing(12)
+            h.setContentsMargins(6, 6, 6, 6)
+            h.setSpacing(10)
             firsts = [v[0]["start_s"] for v in log.alarms.values() if v]
             thumb = QLabel()
-            thumb.setFixedSize(112, 63)
+            thumb.setFixedSize(100, 56)
             thumb.setStyleSheet("background:transparent;")
             thumb.setPixmap(thumbnail(log.path, min(firsts) + 0.5 if firsts else (log.duration_s or 0) * 0.3,
-                                      112, 63, mmss(log.duration_s)))
+                                      100, 56, mmss(log.duration_s)))
             h.addWidget(thumb, 0, Qt.AlignVCenter)
             col = QVBoxLayout()
             col.setSpacing(3)
             col.addStretch(1)
             name = label("", "text13m")
-            elide_middle(log.path.name, name, 104)
+            elide_middle(log.path.name, name, 92)
+            name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
             col.addWidget(name)
             meta = tabular(label(when(log.added), "small"))
             meta.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)  # row never wider than the list
@@ -2056,12 +2106,12 @@ class MainWindow(QMainWindow):
         v.addLayout(top)
         chips = QHBoxLayout()
         chips.setSpacing(8)
-        typ = label(f"Typ  {e['type_conf'] * 100:.0f}%", "pillNeu")
+        typ = label(f"Typ  {e['type_conf']:.2f}", "pillNeu")
         typ.setToolTip("Pewność typu pojazdu")
         chips.addWidget(typ)
         role, text = {LIGHT_ACTIVE: ("pillOk", "●  Światła aktywne"), LIGHT_INACTIVE: ("pillNeu", "○  Światła wyłączone"),
                       LIGHT_UNKNOWN: ("pillWarn", "?  Światła: brak oceny")}[e["light"]]
-        conf = "" if e["light_conf"] is None else f"  {e['light_conf'] * 100:.0f}%"
+        conf = "" if e["light_conf"] is None else f"  {e['light_conf']:.2f}"
         lights = label(text + conf, role)
         lights.setToolTip("Za mało widocznych klatek, by ocenić światła" if e["light"] == LIGHT_UNKNOWN
                           else "Pewność oceny świateł")
@@ -2085,61 +2135,22 @@ class MainWindow(QMainWindow):
                 self.frame_json = Path(jl).read_text(encoding="utf-8").splitlines()
         except OSError:
             pass
-        n_active = n_bar = 0
-        first_ms = None
+        self.frame_fps = []
         for line in self.frame_json:
             try:
-                d = json.loads(line)
+                self.frame_fps.append(float(json.loads(line).get("pipeline_fps") or 0.0))
             except ValueError:
-                continue
-            if d.get("emergency_active"):
-                n_active += 1
-                if first_ms is None:
-                    first_ms = float(d.get("timestamp_ms") or 0.0)
-            n_bar += any(v.get("lightbar_box_2d") for v in d.get("vehicles") or [])
-        frames = max(log.total_frames, len(log.frames), len(self.frame_json))
-        found = n_active > 0 if self.frame_json else log.summary(events)["vehicles"] > 0
-        self.res_banner.setObjectName("verdictOk" if found else "verdictNeu")
-        self.res_dot.setObjectName("dotOk" if found else "dotNeu")
-        repolish(self.res_banner)
-        repolish(self.res_dot)
-        self.res_verdict.setText("Wykryto aktywny pojazd uprzywilejowany" if found
-                                 else "Brak aktywnego pojazdu uprzywilejowanego")
-        self.res_verdict_sub.setText(f"emergency_active: true w {n_active} z {frames} klatek" if self.frame_json
-                                     else "Brak pliku JSONL z wynikami klatek")
+                self.frame_fps.append(0.0)
+        valid = [f for f in self.frame_fps[1:] if f > 0]   # the first frame has no time yet
         fps = log.outputs.get("pipeline_fps")
-        ttal = None
-        if first_ms is not None and events:
-            ttal = max(0.0, first_ms - 1000 * min(e["start_s"] for e in events))
-        w, h = log.size
-        for key, val in (
-                ("fps", f"{fps:.1f}" if fps else "—"), ("fps_sub", "FPS całego pipeline'u"),
-                ("first", "—" if first_ms is None else mmss_cs(first_ms / 1000)),
-                ("first_sub", "emergency_active: true"),
-                ("ttal", "—" if ttal is None else f"{ttal:.0f} ms"), ("ttal_sub", "od wykrycia pojazdu"),
-                ("active", f"{n_active} / {frames}" if self.frame_json else "—"),
-                ("active_sub", f"{100 * n_active / max(1, frames):.0f}% klatek" if self.frame_json else ""),
-                ("lightbar", str(n_bar) if self.frame_json else "—"),
-                ("length", f"{mmss(log.duration_s)} · {frames}"), ("size", f"{w} × {h}"),
-                ("device", log.outputs.get("devices", "—")), ("method", (log.method or MODEL_NAME).replace("A: ", ""))):
-            self.kv[key].setText(val)
-        for key, w in self.out_rows.items():
-            path = log.outputs.get(key)
-            ok = bool(path) and Path(path).exists()
-            elide_middle(Path(path).name if ok else "brak", w, 170)
-            w.setToolTip(str(path) if ok else "Plik nie został zapisany")
-        while self.events_lay.count():
-            it = self.events_lay.takeAt(0)
-            if it.widget():
-                it.widget().deleteLater()
+        self.kv["fps"].setText(f"{fps:.1f}" if fps else "—")
+        self.kv["fps_min"].setText(f"{min(valid):.1f}" if valid else "—")
+        self.kv["fps_max"].setText(f"{max(valid):.1f}" if valid else "—")
+        frames = max(log.total_frames, len(log.frames), len(self.frame_json))
+        self.kv["frames"].setText(str(frames))
+        self.kv["src_fps"].setText(f"{log.fps:.2f}".rstrip("0").rstrip(".") if log.fps else "—")
+        self.btn_json.setEnabled(bool(self.frame_json))
         self.event_cards = []
-        for e in events:
-            c = self._event_card(e)
-            self.events_lay.addWidget(c)
-            self.event_cards.append((c, e))
-        if not events:
-            self.events_lay.addWidget(label("W tym nagraniu nie wykryto pojazdów służb.", "body12", wrap=True))
-        self.events_section.title_label.setText("WYKRYTE POJAZDY")
         self.timeline_card.setFixedHeight(130 + 20 * len(log.alarms))
         self.timeline.set_data(events, log.duration_s, log.alarms)
         self.player.load(log)
@@ -2263,6 +2274,8 @@ class MainWindow(QMainWindow):
             return
         idx = max(0, min(idx, tot - 1))
         self.json_frame_lbl.setText(f"Klatka {idx + 1} / {tot}")
+        fps_now = self.frame_fps[idx] if idx < len(getattr(self, "frame_fps", [])) else 0.0
+        self.kv["fps_now"].setText(f"{fps_now:.1f}" if fps_now else "—")
         try:
             ts = json.loads(self.frame_json[idx]).get("timestamp_ms")
             self.json_frame_time.setText("" if ts is None else mmss_cs(ts / 1000))
@@ -2274,6 +2287,16 @@ class MainWindow(QMainWindow):
         except ValueError:
             self.json_frame_time.setText("")
             self.json_frame.setPlainText(self.frame_json[idx])
+
+    def _open_json(self) -> None:
+        """Whole JSONL of the shown recording on the full screen."""
+        log = self.result_log
+        if log is None or not self.frame_json:
+            return
+        d = JsonDialog(self, Path(log.outputs.get("frames_jsonl", "frames.jsonl")), self.frame_json,
+                       self.player.index)
+        d.showMaximized()
+        d.exec()
 
     def _on_position(self, t: float) -> None:
         self.timeline.set_pos(t)
@@ -2307,9 +2330,10 @@ class MainWindow(QMainWindow):
         T.update(THEMES[name])
         QApplication.instance().setStyleSheet(qss())
         self.backdrop.invalidate()
-        self.brand.setText(f"a<span style='color:{T['acc2']}'>LA</span>rmki")
+        self.brand.setText(f"a<span style='color:{T['acc2']}'>LA</span>r<span style='color:{T['acc2']}'>mki</span>")
         self._nav_icons()
         self.json_hl.rehighlight()
+        set_icon(self.btn_json, "json", T["acc2"], 18)
         self.left_panel.refresh()
         self.res_right.refresh()
         self._refresh_recent()
