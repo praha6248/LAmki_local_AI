@@ -267,6 +267,12 @@ def train_one(kind: str, train: dict, valid: dict, args: argparse.Namespace, dev
     model = build_temporal(kind, **kw).to(device)
     flat = x[m > 0]
     model.set_normalization(torch.from_numpy(flat.mean(0)), torch.from_numpy(flat.std(0)))
+    if args.init:
+        init = torch.load(args.init, map_location="cpu", weights_only=False)["state_dict"]
+        own = model.state_dict()
+        take = {k: v for k, v in init.items() if k.startswith(("light_", "band_proj", "dft_")) and k in own and own[k].shape == v.shape}
+        model.load_state_dict(take, strict=False)
+        print(kind, f"initialised {len(take)} light-stream tensors from {args.init}", flush=True)
     ema = ModelEmaV3(model, decay=0.995)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.wd)
     n = len(x)
@@ -447,6 +453,7 @@ def main() -> None:
                         help="weight of the ranking loss between flashing / non-flashing versions of the same real window (paired_aug)")
     parser.add_argument("--paired-share", type=float, default=0.5, help="sampling share of paired_aug windows relative to one real source")
     parser.add_argument("--no-paired", action="store_true", help="drop paired_aug windows from train (reference runs)")
+    parser.add_argument("--init", type=Path, help="pretrained light stream (training/pretrain_flicker.py) to start from")
     parser.add_argument("--grid-dim", type=int, default=-1,
                         help="trailing flicker-grid features (-1 = infer from the feature size, 0 = none)")
     parser.add_argument("--band", action="store_true", help="1-5 Hz band energy branch in the tcn2/tcn2d light stream")
