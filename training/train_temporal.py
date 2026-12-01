@@ -27,6 +27,7 @@ import torch
 import torch.nn.functional as F
 from timm.utils import ModelEmaV3
 
+from ev_pipeline.flicker import NUM_GRID_FEATURES
 from ev_pipeline.labels import CIVILIAN, IGNORE, VEHICLE_TYPES
 from ev_pipeline.models.student import EMBED_DIM
 from ev_pipeline.models.temporal import build_temporal, from_checkpoint
@@ -120,11 +121,13 @@ def auc(y: np.ndarray, s: np.ndarray) -> float | None:
     return float((ranks[: len(pos)].sum() - len(pos) * (len(pos) + 1) / 2) / (len(pos) * len(neg)))
 
 
-def freeze(x: torch.Tensor, m: torch.Tensor, embed_dim: int = EMBED_DIM) -> torch.Tensor:
+def freeze(x: torch.Tensor, m: torch.Tensor, embed_dim: int = EMBED_DIM, grid_dim: int = 0) -> torch.Tensor:
     """Replace every window by one of its valid frames repeated over the valid positions.
 
     The appearance stays, the temporal flicker disappears: such a window shows
-    an emergency vehicle whose lights are *not* flashing.
+    an emergency vehicle whose lights are *not* flashing. With a flicker grid
+    (``grid_dim`` trailing features) the previous-frame grid is set to the
+    current one, so the intra-frame change vanishes as well.
     """
     probs = m / m.sum(1, keepdim=True).clamp_min(1)
     pick = torch.multinomial(probs.clamp_min(1e-8), 1).squeeze(1)
@@ -132,6 +135,10 @@ def freeze(x: torch.Tensor, m: torch.Tensor, embed_dim: int = EMBED_DIM) -> torc
     out = frame[:, None, :].expand_as(x).clone()
     out[..., :embed_dim] += torch.randn_like(out[..., :embed_dim]) * 0.01
     out[..., embed_dim:] *= 1.0 + torch.randn_like(out[..., embed_dim:]) * 0.03
+    if grid_dim:
+        half = grid_dim // 2
+        d = out.shape[-1]
+        out[..., d - half :] = out[..., d - grid_dim : d - half]
     return out * (m[..., None] > 0)
 
 
@@ -145,7 +152,7 @@ def frozen_scores(model: torch.nn.Module, d: dict[str, np.ndarray], device: torc
     x = torch.from_numpy(d["x"][sel].astype(np.float32)).to(device)
     m = torch.from_numpy(d["m"][sel]).to(device)
     model.eval()
-    tl, ll, _ = model(freeze(x, m), m)
+    tl, ll, _ = model(freeze(x, m, grid_dim=getattr(model, "grid_dim", 0)), m)
     return ((1.0 - torch.softmax(tl, 1)[:, CIVILIAN]) * torch.sigmoid(ll)).cpu().numpy()
 
 
@@ -155,8 +162,13 @@ def augment(
     emb_drop: float = 0.0,
     min_prefix: int = 0,
     embed_dim: int = EMBED_DIM,
+    grid_dim: int = 0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Random frame dropout, short-track prefix masking, embedding dropout and feature noise."""
+    """Random frame dropout, short-track prefix masking, embedding dropout and feature noise.
+
+    The previous-frame grid gets the same noise as the current grid, so the
+    noise does not create a fake intra-frame flicker.
+    """
     b, win, dim = x.shape
     if min_prefix > 0 and min_prefix < win:
         # Mask left prefix on 25 % of windows to imitate freshly born runtime tracks.
@@ -172,7 +184,11 @@ def augment(
     few = m.sum(1) < 4
     if few.any():
         m[few] = torch.maximum(m[few], (torch.rand_like(m[few]) < 0.5).float())
-    x = x + torch.randn_like(x) * 0.01
+    noise = torch.randn_like(x) * 0.01
+    if grid_dim:
+        half = grid_dim // 2
+        noise[..., dim - half :] = noise[..., dim - grid_dim : dim - half]
+    x = x + noise
     if emb_drop > 0 and dim > embed_dim:
         keep = (torch.rand(b, 1, embed_dim, device=x.device) >= emb_drop).float()
         x = torch.cat([x[..., :embed_dim] * keep, x[..., embed_dim:]], dim=-1)
@@ -220,6 +236,11 @@ def train_one(kind: str, train: dict, valid: dict, args: argparse.Namespace, dev
     kw: dict = {"in_dim": in_dim}
     if kind in ("tcn", "tcn2", "tcn2d"):
         kw["width"] = args.width
+        if args.grid_dim:
+            kw["grid_dim"] = args.grid_dim
+        if args.band and kind in ("tcn2", "tcn2d"):
+            kw["band"] = True
+            kw["window"] = int(x.shape[1])
     else:
         kw["hidden"] = args.width // 2
     model = build_temporal(kind, **kw).to(device)
@@ -267,7 +288,7 @@ def train_one(kind: str, train: dict, valid: dict, args: argparse.Namespace, dev
                 for g in opt.param_groups:
                     g["lr"] = lr
             idx = idx_all[b * args.batch : (b + 1) * args.batch]
-            xb, mb = augment(X[idx], M[idx].clone(), args.emb_drop, min_prefix=args.min_prefix)
+            xb, mb = augment(X[idx], M[idx].clone(), args.emb_drop, min_prefix=args.min_prefix, grid_dim=args.grid_dim)
             yt, yl, wb = YT[idx], YL[idx].clone(), W[idx]
             em_active = (yt >= 0) & (yt != CIVILIAN) & (yl == 1)
             xb_pos_orig, mb_pos_orig = (xb[em_active].clone(), mb[em_active].clone()) if em_active.any() else (None, None)
@@ -275,7 +296,7 @@ def train_one(kind: str, train: dict, valid: dict, args: argparse.Namespace, dev
             if args.freeze_neg > 0:
                 em = (yt >= 0) & (yt != CIVILIAN) & (torch.rand_like(wb) < args.freeze_neg)
                 if em.any():
-                    xb[em] = freeze(xb[em], mb[em])
+                    xb[em] = freeze(xb[em], mb[em], grid_dim=args.grid_dim)
                     yl[em] = 0
             tl, ll, _ = model(xb, mb)
             lt = F.cross_entropy(tl, yt.clamp_min(0), weight=cw, reduction="none", label_smoothing=0.05)
@@ -288,7 +309,7 @@ def train_one(kind: str, train: dict, valid: dict, args: argparse.Namespace, dev
             if args.pair_freeze_weight > 0 and xb_pos_orig is not None and len(xb_pos_orig) > 0:
                 # Contrastive ranking between real flashing emergency tracks and their frozen copies.
                 _, ll_real, _ = model(xb_pos_orig, mb_pos_orig)
-                _, ll_frz, _ = model(freeze(xb_pos_orig, mb_pos_orig), mb_pos_orig)
+                _, ll_frz, _ = model(freeze(xb_pos_orig, mb_pos_orig, grid_dim=args.grid_dim), mb_pos_orig)
                 rank_loss = F.softplus(args.pair_freeze_margin - (ll_real - ll_frz)).mean()
                 frz_bce = F.binary_cross_entropy_with_logits(ll_frz, torch.zeros_like(ll_frz))
                 loss = loss + args.pair_freeze_weight * (rank_loss + 0.5 * frz_bce)
@@ -385,6 +406,9 @@ def main() -> None:
     parser.add_argument("--pair-freeze-margin", type=float, default=2.5, help="logit margin for pairwise freeze ranking")
     parser.add_argument("--calibrate", action="store_true", default=True, help="fit post-hoc temperature scaling on valid")
     parser.add_argument("--no-calibrate", dest="calibrate", action="store_false")
+    parser.add_argument("--grid-dim", type=int, default=-1,
+                        help="trailing flicker-grid features (-1 = infer from the feature size, 0 = none)")
+    parser.add_argument("--band", action="store_true", help="1-5 Hz band energy branch in the tcn2/tcn2d light stream")
     parser.add_argument("--hard-neg-model", type=Path, help="existing checkpoint used to mine hard negatives in train")
     parser.add_argument("--hard-neg-thr", type=float, default=0.3)
     parser.add_argument("--hard-neg-boost", type=float, default=4.0)
@@ -392,6 +416,10 @@ def main() -> None:
     args.out.mkdir(parents=True, exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     train, valid, test = (load_split(args.seq / f"{s}.npz") for s in ("train", "valid", "test"))
+    if args.grid_dim < 0:
+        flash_part = int(train["x"].shape[2]) - EMBED_DIM
+        args.grid_dim = NUM_GRID_FEATURES if flash_part in (NUM_GRID_FEATURES + 6, NUM_GRID_FEATURES + 12) else 0
+    print("grid_dim", args.grid_dim, "band", args.band, flush=True)
     if args.still_light_ignore:
         st = (train["src"] == SOURCE_IDS["still"]) & (train["type"] != CIVILIAN)
         train["light"] = np.where(st, IGNORE, train["light"])
@@ -408,6 +436,8 @@ def main() -> None:
             "window": win,
             "in_dim": in_dim,
             "embed_dim": EMBED_DIM,
+            "grid_dim": int(getattr(model, "grid_dim", 0)),
+            "band": bool(getattr(model, "band", False)),
             "temp_type": float(model.temp_type.item()),
             "temp_light": float(model.temp_light.item()),
             "state_dict": model.state_dict(),

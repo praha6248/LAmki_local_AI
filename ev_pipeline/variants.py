@@ -14,8 +14,9 @@ import numpy as np
 
 from .detection import Detection, clip_box
 from .edge import WINDOW
-from .flash import NUM_EXTENDED_FLASH_FEATURES, FlashAnalyzer
+from .flash import NUM_EXTENDED_FLASH_FEATURES, NUM_FLASH_FEATURES, FlashAnalyzer
 from .flash_legacy import LegacyFlashAnalyzer
+from .flicker import NUM_GRID_FEATURES, flicker_grid
 from .labels import CIVILIAN, VEHICLE_TYPES
 from .ov_runtime import StudentEmbedder, YoloDetector, compile_with_fallback
 from .tracking import Track, VehicleTracker
@@ -129,6 +130,7 @@ class _TrackBuffer:
     feats: deque = field(default_factory=lambda: deque(maxlen=WINDOW))
     masks: deque = field(default_factory=lambda: deque(maxlen=WINDOW))
     flash: deque = field(default_factory=lambda: deque(maxlen=WINDOW))
+    grids: deque = field(default_factory=lambda: deque(maxlen=WINDOW))
     combined: _AlarmState = field(default_factory=_AlarmState)
     emergency: _AlarmState = field(default_factory=_AlarmState)
     warning_lights: _AlarmState = field(default_factory=_AlarmState)
@@ -272,10 +274,14 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
         self.min_samples = max(1, self.window // 2) if cfg.min_samples is None else cfg.min_samples
         if not 1 <= self.min_samples <= self.window:
             raise ValueError(f"min_samples must be between 1 and {self.window}")
-        extended = self.flash_dim == NUM_EXTENDED_FLASH_FEATURES
+        # Flicker-grid models append NUM_GRID_FEATURES threshold-free values (see flicker.py).
+        self.use_grid = self.flash_dim - NUM_GRID_FEATURES in (NUM_FLASH_FEATURES, NUM_EXTENDED_FLASH_FEATURES)
+        base_dim = self.flash_dim - (NUM_GRID_FEATURES if self.use_grid else 0)
+        extended = base_dim == NUM_EXTENDED_FLASH_FEATURES
         self.flash = FlashAnalyzer(extended=extended)
-        # 6-D models (tcn_lab) were trained on the legacy photometry, see flash_legacy.py
-        self.legacy_flash = None if extended else LegacyFlashAnalyzer()
+        # 6-D models without a grid (tcn_lab) were trained on the legacy photometry, see flash_legacy.py
+        self.legacy_flash = None if extended or self.use_grid else LegacyFlashAnalyzer()
+        self._prev_frame: np.ndarray | None = None
         self.pool = ThreadPoolExecutor(max_workers=4)
         self.buffers: dict[int, _TrackBuffer] = {}
 
@@ -297,13 +303,15 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
     def _new_buffer(self, frame_idx: int = 0) -> _TrackBuffer:
         """Track buffer sized to the temporal window of the loaded model."""
         w = self.window
-        return _TrackBuffer(feats=deque(maxlen=w), masks=deque(maxlen=w), flash=deque(maxlen=w), last_seen=frame_idx)
+        return _TrackBuffer(feats=deque(maxlen=w), masks=deque(maxlen=w), flash=deque(maxlen=w), grids=deque(maxlen=w),
+                            last_seen=frame_idx)
 
     def start_video(self, fps: float) -> None:
         """Reset tracker and shared temporal buffers."""
         super().start_video(fps)
         self.buffers = {}
         self.track_debug = {}
+        self._prev_frame = None
 
     def _embed(self, crops: list[np.ndarray]) -> np.ndarray:
         """Embed crops with dynamic batching (CPU/GPU) or static batch chunks (NPU)."""
@@ -338,6 +346,7 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
     def detect(self, frame: np.ndarray) -> list[Detection]:
         """Process one BGR frame and return active emergency vehicles."""
         index = self.frame_index
+        prev_frame, self._prev_frame = self._prev_frame, frame
         tracks = self._tracks(frame)
         size = frame.shape[:2]
         step = max(1, round(self.fps / self.cfg.sample_fps))
@@ -364,6 +373,9 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
             emb = self._embed(crops)
             self.timings["type"] = time.perf_counter() - t_e0
             flash = flash_future.result()
+            if self.use_grid:
+                grids = [flicker_grid(frame, prev_frame, t.box) for t in tracks]
+                flash = [(np.concatenate([f, g]), grid, rm) for (f, grid, rm), g in zip(flash, grids)]
             self.timings["flash"] = max(0.0, time.perf_counter() - t_f0 - self.timings["type"])
             ready = []
             for t, e, (f, grid, roof_med) in zip(tracks, emb, flash):
@@ -376,6 +388,8 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
                 buf.feats.append(np.concatenate([e, f]))
                 buf.masks.append(1.0)
                 buf.flash.append(grid)
+                if self.use_grid:
+                    buf.grids.append(f[-NUM_GRID_FEATURES:])
                 buf.trace.append(float(f[:3].sum()))
                 if sum(buf.masks) >= self.min_samples:   # valid (non gap-filled) samples
                     ready.append(t.track_id)

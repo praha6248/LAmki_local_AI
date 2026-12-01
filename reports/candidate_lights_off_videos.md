@@ -63,14 +63,26 @@ karetka ×4, policja ×3), 6 niepewnych (3 lotnicze z pojazdem za małym dla det
 (głównie noc, policja i karetki US/CA). Widoki to głównie ujęcia z chodnika / statyw, nie dashcam;
 skala pojazdu jest zwykle większa niż w naszych klipach drogowych.
 
+## Pobrane przez sesję nadrzędną (przeglądarka), stan świateł sprawdzony tej nocy
+
+| # | Strona klipu | Źródło | Czas | Rozmiar (MB) | Rozdzielczość | Licencja | Stan świateł | Co widać | Plik |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | https://coverr.co/videos/mount-sinai-ambulance-zy8okm0vlh | Coverr | 13.9 s | 4.4 | 1280x720 @ 24 fps | Coverr license (free use) | **OFF** | ambulance (NYC), driving in traffic, rear view, dashcam-like height | lo_coverr_mount_sinai_ambulance.mp4 |
+| 2 | https://pixabay.com/videos/police-car-city-traffic-police-car-6095/ | Pixabay | 23.3 s | 13.0 | 1920x1080 @ 24 fps | Pixabay Content License | **OFF? (bar looks dim, verify)** | police car (EU, VW), driving towards camera, front | lo_pixabay_police_car_city_6095.mp4 |
+| 3 | https://pixabay.com/videos/police-car-highway-emergency-vehicle-184738/ | Pixabay | 26.5 s | 60.9 | 3840x2160 @ 30 fps | Pixabay Content License | **OFF (AI-generated look)** | police car, close side tracking shot | lo_pixabay_police_car_highway_184738.mp4 |
+| 4 | https://pixabay.com/videos/ambulance-mountain-road-speed-271854/ | Pixabay | 10.4 s | 24.5 | 3840x2160 @ 30 fps | Pixabay Content License | **ON (AI-generated look)** | ambulance van, driving on mountain road, front, red/blue | lo_pixabay_ambulance_mountain_271854.mp4 |
+| 5 | https://pixabay.com/videos/ambulance-emergency-road-traffic-135840/ | Pixabay | 15.4 s | 11.3 | 1920x1080 @ 30 fps | Pixabay Content License | **uncertain (vehicle tiny)** | yellow ambulance far away crossing street | lo_pixabay_ambulance_road_135840.mp4 |
+| 6 | https://pixabay.com/videos/ambulance-emergency-vehicle-winter-333354/ | Pixabay | 11.5 s | 19.2 | 2160x3840 @ 30 fps | Pixabay Content License | **ON (AI-generated look; police car, not ambulance)** | police car, front, blue/red bar, wet street, portrait 2160x3840 | lo_pixabay_ambulance_winter_333354.mp4 |
+| 7 | https://pixabay.com/videos/police-car-rain-city-street-280915/ | Pixabay | 7.8 s | 20.4 | 3840x2160 @ 30 fps | Pixabay Content License | **ON (AI-generated look)** | police car, front, red/blue flashing, rain | lo_pixabay_police_car_rain_280915.mp4 |
+| 8 
+Uwaga: 5 z 7 klipów Pixabay wygląda na generowane przez AI (nierealne odbicia, „filmowe” oświetlenie). Do ewaluacji realnego FPR lepiej ich nie mieszać z nagraniami prawdziwymi; Coverr (karetka od tyłu w ruchu, światła wyłączone) jest najbliższy naszym dashcamom.
+
 ## Nie pobrane / do decyzji
 
 | Kandydat | Źródło | Powód |
 |---|---|---|
 | Renault_Master_police_nationale,_Paris_2013.ogv, Mercedes-Benz_Vito_Politi_-_Oslo.ogg, Police_municipale_de_Poissy_en_intervention.ogg, Akuttbil,_Ambulance_Volvo_in_Oslo_(2021).ogg, Emergency_service_vehicle_in_Ljubljana_Centre.ogv, VSAV_et_SMUR_en_intervention,_Poissy_-_Yvelines.ogg, Iveco_Feuerwehrfahrzeug,_Füssen.webm, MAN_Feuerwehrfahrzeug,_Füssen.webm, Testování_automobilového_žebříku.ogv, Tower_Ladder_FDNY_2011.theora.ogv | Wikimedia Commons (https://commons.wikimedia.org/wiki/File:...) | HTTP 429 (limit zapytań); ponowiona wolna próba w tle, wynik w `manifest_wiki.json` |
 | https://www.pexels.com/video/19969418/ | Pexels | to zdjęcie, nie wideo (usunięte) |
-| https://coverr.co/videos/mount-sinai-ambulance-zy8okm0vlh | Coverr | link pobierania ładowany skryptem, pobrał się HTML (usunięty); do ręcznego pobrania |
-| https://pixabay.com/videos/police-car-rural-mystery-road-380190/, https://pixabay.com/videos/police-car-rain-city-street-280915/, https://pixabay.com/videos/police-car-city-traffic-police-car-6095/, https://pixabay.com/videos/police-car-highway-emergency-vehicle-184738/, https://pixabay.com/videos/ambulance-emergency-vehicle-winter-333354/, https://pixabay.com/videos/ambulance-emergency-road-traffic-135840/, https://pixabay.com/videos/ambulance-mountain-road-speed-271854/ | Pixabay (Pixabay Content License) | HTTP 403 (ochrona przed botami); do ręcznego pobrania w przeglądarce, stan świateł nieznany |
 | Mixkit: 49157, 49158, 5280 (straż), 4290 (policja) | Mixkit | nie sprawdzone; 720p Restricted |
 
 ## Dalsze źródła (nie przeszukane tej nocy)

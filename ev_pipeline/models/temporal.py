@@ -24,6 +24,7 @@ from torch import nn
 
 from ..edge import WINDOW
 from ..flash import NUM_FLASH_FEATURES
+from ..flicker import GRID_DIM, band_energy_basis
 from ..labels import VEHICLE_TYPES
 from .student import EMBED_DIM
 
@@ -63,10 +64,15 @@ class _Heads(nn.Module):
 class _Base(nn.Module):
     """Shared input normalisation and temperature scaling."""
 
-    def __init__(self, in_dim: int) -> None:
-        """Register normalisation and calibration buffers."""
+    def __init__(self, in_dim: int, grid_dim: int = 0) -> None:
+        """Register normalisation and calibration buffers.
+
+        ``grid_dim`` is the number of trailing flicker-grid features
+        (current + previous frame, see :mod:`ev_pipeline.flicker`), 0 if absent.
+        """
         super().__init__()
         self.in_dim = in_dim
+        self.grid_dim = int(grid_dim)
         self.register_buffer("feat_mean", torch.zeros(in_dim))
         self.register_buffer("feat_std", torch.ones(in_dim))
         self.register_buffer("temp_type", torch.ones(1), persistent=False)
@@ -100,9 +106,10 @@ class TemporalTCN(_Base):
         width: int = 128,
         dilations: tuple[int, ...] = (1, 2, 4),
         num_types: int = len(VEHICLE_TYPES),
+        grid_dim: int = 0,
     ) -> None:
         """Build the convolutional encoder."""
-        super().__init__(in_dim)
+        super().__init__(in_dim, grid_dim)
         # Extra channel: the validity mask itself, so the network knows which frames are padding.
         self.proj = nn.Conv1d(in_dim + 1, width, 1)
         self.blocks = nn.ModuleList(
@@ -161,10 +168,21 @@ class TemporalTwoStreamTCN(_Base):
         dilations: tuple[int, ...] = (1, 2, 4),
         num_types: int = len(VEHICLE_TYPES),
         static_flash: bool = True,
+        grid_dim: int = 0,
+        band: bool = False,
+        window: int = WINDOW,
+        fps: float = 15.0,
     ) -> None:
-        """Build separate appearance and dynamic-light streams."""
-        super().__init__(in_dim)
+        """Build separate appearance and dynamic-light streams.
+
+        With ``grid_dim`` > 0 the light stream also gets the intra-frame grid
+        difference (current minus previous video frame). With ``band`` it adds
+        the 1-5 Hz band power of every flash channel over the window, computed
+        with a fixed DFT basis (plain matmuls, OpenVINO friendly).
+        """
+        super().__init__(in_dim, grid_dim)
         self.static_flash = static_flash
+        self.band = bool(band)
         if in_dim <= embed_dim:
             raise ValueError(f"in_dim ({in_dim}) must exceed embed_dim ({embed_dim})")
         self.embed_dim = embed_dim
@@ -181,7 +199,10 @@ class TemporalTwoStreamTCN(_Base):
         )
 
         # Stream 2: dynamic light-flicker TCN stream ((3 or 2) * flash_dim + emb_delta + mask).
-        dyn_in = (3 if static_flash else 2) * self.flash_dim + 2
+        half = self.grid_dim // 2
+        if self.grid_dim and (self.grid_dim % 2 or half != GRID_DIM):
+            raise ValueError(f"grid_dim must be 2 * {GRID_DIM}, got {self.grid_dim}")
+        dyn_in = (3 if static_flash else 2) * self.flash_dim + 2 + half
         self.light_proj = nn.Conv1d(dyn_in, width, 1)
         self.light_blocks = nn.ModuleList(
             nn.Sequential(
@@ -200,6 +221,29 @@ class TemporalTwoStreamTCN(_Base):
             nn.Dropout(0.2),
             nn.Linear(width, 1),
         )
+        if self.band:
+            cos, sin, _ = band_energy_basis(window, fps)
+            self.register_buffer("dft_cos", torch.from_numpy(cos))
+            self.register_buffer("dft_sin", torch.from_numpy(sin))
+            n_band = cos.shape[1]
+            band_in = (self.flash_dim + half) + n_band
+            self.band_proj = nn.Sequential(nn.Linear(band_in, width), nn.LayerNorm(width), nn.GELU(), nn.Linear(width, width))
+
+    def _band_features(self, sig: torch.Tensor, m: torch.Tensor) -> torch.Tensor:
+        """1-5 Hz band power of masked, demeaned channels ``sig`` (B, T, C).
+
+        Returns per-channel log power summed over the band (C values) and the
+        per-frequency maximum over channels (K values).
+        """
+        mm = m.unsqueeze(-1)
+        mean = (sig * mm).sum(1, keepdim=True) / mm.sum(1, keepdim=True).clamp_min(1.0)
+        x = ((sig - mean) * mm).transpose(1, 2)  # (B, C, T)
+        re = x @ self.dft_cos
+        im = x @ self.dft_sin
+        power = (re * re + im * im) / x.shape[-1]  # (B, C, K)
+        per_ch = torch.log1p(power.sum(-1))
+        per_k = torch.log1p(power.amax(1))
+        return torch.cat([per_ch, per_k], dim=-1)
 
     def _dynamic_features(self, x_raw: torch.Tensor, x_norm: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
         """Construct strictly photometric + temporal-variation channels ``(B, C_dyn, T)``."""
@@ -220,8 +264,18 @@ class TemporalTwoStreamTCN(_Base):
         emb_delta[:, 1:] = (1.0 - cos_step).clamp_min(0.0) * pair_m * 10.0
 
         parts = [f, df, f_centered] if self.static_flash else [df, f_centered]
+        if self.grid_dim:
+            parts.append(self._intra(x_raw, m))
         dyn = torch.cat([*parts, emb_delta.unsqueeze(-1), m.unsqueeze(-1)], dim=-1)
         return dyn.transpose(1, 2)
+
+    def _intra(self, x_raw: torch.Tensor, m: torch.Tensor) -> torch.Tensor:
+        """Intra-frame grid change (current minus previous video frame) in units of the feature std."""
+        half = self.grid_dim // 2
+        cur = x_raw[..., self.in_dim - self.grid_dim : self.in_dim - half]
+        prev = x_raw[..., self.in_dim - half :]
+        std = self.feat_std[self.in_dim - self.grid_dim : self.in_dim - half]
+        return (cur - prev) / std * m.unsqueeze(-1)
 
     def forward(self, x: torch.Tensor, mask: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Return ``(type_logits, light_logit, light_attention)`` for ``x`` (B, T, D)."""
@@ -237,6 +291,12 @@ class TemporalTwoStreamTCN(_Base):
         for block in self.light_blocks:
             h_light = h_light + block(h_light)
         ctx_light, light_weights = self.light_att(h_light.transpose(1, 2), mask)
+        if self.band:
+            m = (mask >= 0.5).to(x_norm.dtype)
+            sig = x_norm[..., self.embed_dim :] * m.unsqueeze(-1)
+            if self.grid_dim:
+                sig = torch.cat([sig, self._intra(x, m)], dim=-1)
+            ctx_light = ctx_light + self.band_proj(self._band_features(sig, m))
         light_logit = self.light_head(ctx_light).squeeze(-1)
 
         type_logits, light_logit = self.scale_logits(type_logits, light_logit)
@@ -300,8 +360,13 @@ def from_checkpoint(ckpt: dict) -> _Base:
     kwargs: dict = {"in_dim": in_dim}
     if kind in ("tcn", "tcn2", "tcn2d"):
         kwargs["width"] = width
+        if int(ckpt.get("grid_dim", 0)):
+            kwargs["grid_dim"] = int(ckpt["grid_dim"])
         if kind in ("tcn2", "tcn2d"):
             kwargs["embed_dim"] = int(ckpt.get("embed_dim", EMBED_DIM))
+            if ckpt.get("band"):
+                kwargs["band"] = True
+                kwargs["window"] = int(ckpt.get("window", WINDOW))
     else:
         kwargs["hidden"] = width // 2
     model = build_temporal(kind, **kwargs)
