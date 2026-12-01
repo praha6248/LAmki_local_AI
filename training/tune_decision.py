@@ -72,18 +72,20 @@ def record(args: argparse.Namespace) -> None:
                 for tid, d in det.track_debug.items():
                     if d["updates"] > seen.get(tid, 0):   # a new temporal decision of this track
                         seen[tid] = d["updates"]
-                        updates.append((i, tid, float(d["score"])))
+                        updates.append((i, tid, float(d["score"]), float(d["emergency_prob"]), float(d["light_prob"])))
             fps, size = src.info.fps, (src.info.width, src.info.height)
         out[cid] = {"kind": kind, "fps": fps, "size": size, "n": len(boxes), "updates": updates, "boxes": boxes}
         print(cid, kind, len(boxes), "frames", len(updates), "updates", flush=True)
     args.out.write_bytes(pickle.dumps(out))
 
 
-def simulate(rec: dict, thr: float, attack: int, release: int, min_updates: int) -> list[set]:
+def simulate(rec: dict, thr: float, attack: int, release: int, min_updates: int, min_type_prob: float = 0.0) -> list[set]:
     """Active track ids per frame for one parameter set."""
     per_frame: dict[int, list] = defaultdict(list)
-    for f, tid, s in rec["updates"]:
-        per_frame[f].append((tid, s))
+    for item in rec["updates"]:
+        f, tid, s = item[0], item[1], item[2]
+        p_em = item[3] if len(item) >= 4 else 1.0
+        per_frame[f].append((tid, s if p_em >= min_type_prob else 0.0))
     state: dict = {}
     active_now: set = set()
     out = []
@@ -148,7 +150,14 @@ def search(args: argparse.Namespace) -> None:
         e = json.loads(line)
         if e["podzial"] == args.split:
             annotations[e["id"]].append(e)
-    grid = itertools.product(np.round(np.arange(args.min_threshold, 0.96, 0.05), 2), (1, 2, 3, 4), (3, 5, 8, 12), (1, 2, 4, 6))
+    type_gates = tuple(args.type_gates) if args.type_gates else (0.0,)
+    grid = itertools.product(
+        np.round(np.arange(args.min_threshold, 0.96, 0.05), 2),
+        (1, 2, 3, 4),
+        (3, 5, 8, 12),
+        (1, 2, 4, 6),
+        type_gates,
+    )
     rows = []
     for params in grid:
         m = metrics(recs, tuple(params), annotations)
@@ -156,7 +165,7 @@ def search(args: argparse.Namespace) -> None:
         # emergency vehicles with lights off (manual labels, if any).
         m["objective"] = (m["clip_recall"] - args.fa_weight * (m["neg_clip_fa"] + m["inactive_fa"])
                           - 0.05 * m["fa_events_per_min"] + 0.1 * m["loc_recall"])
-        rows.append((dict(zip(("threshold", "attack", "release", "min_updates"), map(float, params))), m))
+        rows.append((dict(zip(("threshold", "attack", "release", "min_updates", "min_type_prob"), map(float, params))), m))
     rows.sort(key=lambda r: -r[1]["objective"])
     for p, m in rows[:10]:
         print(p, {k: (round(v, 3) if isinstance(v, float) else v) for k, v in m.items()})
@@ -177,6 +186,8 @@ def main() -> None:
     parser.add_argument("--fa-weight", type=float, default=0.5)
     parser.add_argument("--min-threshold", type=float, default=0.3,
                         help="lowest decision threshold of the grid (tcn2d scores are lower; keep it above its frozen-window score)")
+    parser.add_argument("--type-gates", type=float, nargs="+", default=[0.0],
+                        help="candidate min_type_prob gates on p_emergency (e.g. 0.0 0.75 0.80 0.85 0.90)")
     parser.add_argument("--out", type=Path, required=True, help="pickle with the recorded scores")
     parser.add_argument("--result", type=Path, default=Path("reports/decision_tuning.json"))
     args = parser.parse_args()

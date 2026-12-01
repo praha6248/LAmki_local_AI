@@ -123,9 +123,12 @@ def main() -> None:
     args = parser.parse_args()
     custom = {}
     for spec in args.custom:
-        name, temporal, det, thr, attack, release, min_updates = spec.split(":")
+        parts = spec.split(":")
+        name, temporal, det, thr, attack, release, min_updates = parts[:7]
+        min_tp = float(parts[7]) if len(parts) >= 8 else 0.0
         custom[name] = {"temporal": temporal, "detector_model": det, "threshold": float(thr),
-                        "attack": int(attack), "release": int(release), "min_updates": int(min_updates)}
+                        "attack": int(attack), "release": int(release), "min_updates": int(min_updates),
+                        "min_type_prob": min_tp}
     configurations = custom or {EdgeConfig.temporal: {}}
 
     with open(args.data / "wideo/dlugie/manifest.csv", newline="") as fh:

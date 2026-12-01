@@ -79,3 +79,25 @@ def test_omniverse_bbox_projection_and_patterns():
     assert 0.0 <= box[0] < box[2] <= 1.0
     assert 0.0 <= box[1] < box[3] <= 1.0
 
+
+def test_tune_decision_two_threshold_type_gate():
+    """``min_type_prob`` suppresses low-type-probability civilian tracks while passing emergency tracks."""
+    from training.tune_decision import simulate
+
+    rec = {
+        "n": 4,
+        "boxes": [{1: (0, 0, 10, 10), 2: (20, 20, 30, 30)}] * 4,
+        # (frame, tid, score, p_emergency, p_light)
+        "updates": [
+            (0, 1, 0.35, 0.50, 0.70),  # civilian false-positive flicker
+            (1, 1, 0.35, 0.50, 0.70),
+            (0, 2, 0.35, 0.92, 0.38),  # true emergency vehicle with subtle beacon
+            (1, 2, 0.35, 0.92, 0.38),
+        ],
+    }
+    no_gate = simulate(rec, thr=0.30, attack=2, release=3, min_updates=2, min_type_prob=0.0)
+    gated = simulate(rec, thr=0.30, attack=2, release=3, min_updates=2, min_type_prob=0.85)
+    assert no_gate[-1] == {1, 2}
+    assert gated[-1] == {2}
+
+

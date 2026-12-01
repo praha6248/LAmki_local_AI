@@ -76,9 +76,12 @@ def main() -> None:
     if args.custom:
         configurations = {}
         for spec in args.custom:
-            name, temporal, det, thr, attack, release, min_updates = spec.split(":")
+            parts = spec.split(":")
+            name, temporal, det, thr, attack, release, min_updates = parts[:7]
+            min_tp = float(parts[7]) if len(parts) >= 8 else 0.0
             configurations[name] = {"temporal": temporal, "detector_model": det, "threshold": float(thr),
-                                    "attack": int(attack), "release": int(release), "min_updates": int(min_updates)}
+                                    "attack": int(attack), "release": int(release), "min_updates": int(min_updates),
+                                    "min_type_prob": min_tp}
     with open(args.carla / "manifest.csv", newline="") as fh:
         rows = [r for r in csv.DictReader(fh) if r["split"] == args.split]
 

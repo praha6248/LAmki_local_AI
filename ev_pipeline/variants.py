@@ -110,6 +110,7 @@ class EdgeConfig:
     min_samples: int | None = None  # defaults to half of the exported temporal window
     emergency_threshold: float = 0.85
     warning_lights_threshold: float = 0.55
+    min_type_prob: float = 0.0  # optional gate on p_emergency before combined decision alarm
     buffer_ttl_s: float = 1.0  # keep track buffers alive across short ByteTrack occlusions
 
 
@@ -296,7 +297,8 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
     def _update_alarms(self, buf: _TrackBuffer) -> None:
         """Update each alarm from its own evidence."""
         ready_to_alarm = buf.updates >= self.cfg.min_updates
-        self._hysteresis(buf.combined, buf.score, self.cfg.threshold, ready_to_alarm)
+        gated_score = buf.score if buf.p_emergency >= self.cfg.min_type_prob else 0.0
+        self._hysteresis(buf.combined, gated_score, self.cfg.threshold, ready_to_alarm)
         self._hysteresis(buf.emergency, buf.p_emergency, self.cfg.emergency_threshold, True)
         self._hysteresis(buf.warning_lights, buf.p_light, self.cfg.warning_lights_threshold, ready_to_alarm)
 

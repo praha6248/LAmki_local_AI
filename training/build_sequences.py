@@ -33,6 +33,7 @@ import argparse
 import csv
 import json
 import random
+import zlib
 from collections import defaultdict, deque
 from pathlib import Path
 
@@ -50,7 +51,7 @@ from training.prepare_crops import expand_crop
 
 TARGET_FPS = 15.0
 EMBED_DIM_STUDENT = 128
-SOURCE_IDS = {"matched": 0, "unmatched": 1, "intersection": 2, "still": 3, "carla": 4}
+SOURCE_IDS = {"matched": 0, "unmatched": 1, "intersection": 2, "still": 3, "carla": 4, "paired_aug": 5}
 CARLA_TYPES = {"policja": 0, "straz_pozarna": 1, "karetki": 2}
 CARLA_MIN_LAMP_FRAC = 0.3    # share of window frames with visible (glowing) lamp units for a light-on label
 CARLA_MIN_BEACON = 0.2       # share of light-on frames with visible lamp units below which a clip counts as weak
@@ -360,6 +361,34 @@ def carla_window_light(lights: dict[int, tuple[bool, bool]], f0: int, f1: int) -
     return IGNORE
 
 
+def pair_key(clip: str, tid: int, last_frame: int) -> int:
+    """Stable key of a window of a real track (shared by its ``paired_aug`` versions)."""
+    return zlib.crc32(f"{clip}:{int(tid)}:{int(last_frame)}".encode())
+
+
+def add_paired(args: argparse.Namespace, add) -> None:
+    """Add the ``paired_aug`` windows (``training/paired_aug.py``) to the ``train`` split."""
+    for feat_file in sorted(args.paired_features.glob("*.npz")):
+        meta = json.loads((args.tracks / f"{feat_file.stem}.json").read_text())
+        if meta["split"] != "train":
+            continue
+        z = np.load(feat_file)
+        orig = np.load(args.features / feat_file.name)
+        step = int(orig["step"])
+        for pid in np.unique(z["ids"]):
+            tid = int(pid) // 10
+            sel = np.where(z["ids"] == pid)[0]
+            order = sel[np.argsort(z["frames"][sel])]
+            tr = {"frames": z["frames"][order].tolist(), "feats": z["feats"][order].astype(np.float32)}
+            origin = int(orig["frames"][orig["ids"] == tid].min())
+            light = z["light"][order]
+            vt = int(z["type"][order][0])
+            for x, m, f0, f1 in windows_for_track(tr, step, args.em_stride, args.min_valid, args.window, origin=origin):
+                inside = (np.asarray(tr["frames"]) >= f0) & (np.asarray(tr["frames"]) <= f1)
+                yl = int(round(float(light[inside].mean()))) if inside.any() else IGNORE
+                add("train", x, m, vt, yl, args.paired_weight, "paired_aug", meta["id"], pair_key(meta["id"], tid, f1))
+
+
 def add_carla(args: argparse.Namespace, add) -> None:
     """Add windows of the CARLA train / valid clips to the ``train`` split."""
     for feat_file in sorted(args.carla_features.glob("*.npz")):
@@ -382,10 +411,14 @@ def add_carla(args: argparse.Namespace, add) -> None:
                 add("train", x, m, vt, yl, args.carla_weight, "carla", meta["id"])
 
 
-def windows_for_track(tr: dict, step: int, stride: int, min_valid: int, window: int = WINDOW):
+def windows_for_track(tr: dict, step: int, stride: int, min_valid: int, window: int = WINDOW, origin: int | None = None):
     """Yield ``(features, mask, first_frame, last_frame)`` windows of a track."""
     frames = np.asarray(tr["frames"])
-    slots = (frames - frames[0]) // step
+    origin = int(frames[0]) if origin is None else int(origin)
+    frames_rel = frames - origin
+    if frames_rel.min() < 0:
+        raise ValueError("origin after the first frame of the track")
+    slots = frames_rel // step
     n = int(slots[-1]) + 1
     if n < min_valid:
         return
@@ -402,7 +435,7 @@ def windows_for_track(tr: dict, step: int, stride: int, min_valid: int, window: 
         x[window - len(seg) :] = seg
         m[window - len(seg) :] = mask[s : s + window]
         if m.sum() >= min_valid:
-            yield x, m, int(frames[0] + s * step), int(frames[0] + (s + window - 1) * step)
+            yield x, m, int(origin + s * step), int(origin + (s + window - 1) * step)
 
 
 def assemble(args: argparse.Namespace) -> None:
@@ -413,8 +446,9 @@ def assemble(args: argparse.Namespace) -> None:
     out: dict[str, dict[str, list]] = defaultdict(lambda: defaultdict(list))
     feat_dim: int | None = None
 
-    def add(split, x, m, yt, yl, w, src, clip):
+    def add(split, x, m, yt, yl, w, src, clip, pair=-1):
         d = out[split]
+        d["pair"].append(pair)
         d["x"].append(x.astype(np.float16))
         d["m"].append(m)
         d["type"].append(yt)
@@ -454,7 +488,7 @@ def assemble(args: argparse.Namespace) -> None:
                         yl = 0
                     else:
                         yl = window_light(clip, f0 / fps, (f1 + 1) / fps, intervals, active)
-                    add(split, x, m, vt, yl, 1.0, src, clip)
+                    add(split, x, m, vt, yl, 1.0, src, clip, pair_key(clip, tid, f1))
                 elif src == "unmatched":
                     add(split, x, m, CIVILIAN, 0, args.unmatched_weight, src, clip)
                 else:
@@ -463,6 +497,8 @@ def assemble(args: argparse.Namespace) -> None:
 
     if args.carla_features:
         add_carla(args, add)
+    if args.paired_features:
+        add_paired(args, add)
     if args.stills:
         flash_part = (feat_dim or 0) - EMBED_DIM_STUDENT
         use_grid = args.flicker_grid or flash_part in (NUM_FLASH_FEATURES + NUM_GRID_FEATURES, NUM_EXTENDED_FLASH_FEATURES + NUM_GRID_FEATURES)
@@ -550,6 +586,8 @@ def main() -> None:
     parser.add_argument("--carla-tracks", type=Path, help="track files of training/extract_tracks.py --carla")
     parser.add_argument("--carla-features", type=Path, help="features of the CARLA tracks (stage extract)")
     parser.add_argument("--carla-weight", type=float, default=1.0, help="sample weight of CARLA windows")
+    parser.add_argument("--paired-features", type=Path, help="output of training/paired_aug.py (train split only)")
+    parser.add_argument("--paired-weight", type=float, default=1.0, help="sample weight of paired_aug windows")
     args = parser.parse_args()
     args.max_stills = {"train": 6000, "valid": 1500, "test": 1500}
     if args.stage == "extract":

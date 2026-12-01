@@ -195,6 +195,27 @@ def augment(
     return x * (m.unsqueeze(-1) > 0), m
 
 
+def build_pairs(train: dict[str, np.ndarray], max_per_key: int = 4, seed: int = 0) -> np.ndarray:
+    """``(P, 2)`` index pairs ``(flashing, not flashing)`` of windows of the same real track and end frame."""
+    if "pair" not in train:
+        return np.zeros((0, 2), np.int64)
+    rng = np.random.default_rng(seed)
+    key, light, typ = train["pair"], train["light"], train["type"]
+    em = (typ >= 0) & (typ != CIVILIAN)
+    groups: dict[int, list[int]] = {}
+    for i in np.where((key >= 0) & em & (light != IGNORE))[0]:
+        groups.setdefault(int(key[i]), []).append(int(i))
+    pairs = []
+    for idx in groups.values():
+        pos = [i for i in idx if light[i] == 1]
+        neg = [i for i in idx if light[i] == 0]
+        cand = [(a, b) for a in pos for b in neg]
+        if len(cand) > max_per_key:
+            cand = [cand[j] for j in rng.choice(len(cand), max_per_key, replace=False)]
+        pairs += cand
+    return np.array(pairs, np.int64).reshape(-1, 2)
+
+
 def calibrate_temperatures(model: torch.nn.Module, valid: dict[str, np.ndarray], device: torch.device) -> tuple[float, float]:
     """Fit post-hoc temperatures ``(T_type, T_light)`` by NLL grid search on valid video windows."""
     model.eval()
@@ -254,6 +275,8 @@ def train_one(kind: str, train: dict, valid: dict, args: argparse.Namespace, dev
     for s in np.unique(src):
         w_src[src == s] = 1.0 / (src == s).sum()
     w_src[src == SOURCE_IDS["carla"]] *= args.carla_share   # synthetic windows: smaller share than a real source
+    if "paired_aug" in SOURCE_IDS:
+        w_src[src == SOURCE_IDS["paired_aug"]] *= args.paired_share
     pos = train["light"] == 1
     w_src[pos] *= 3.0
     em_off = (train["type"] >= 0) & (train["type"] != CIVILIAN) & (train["light"] == 0)
@@ -276,6 +299,10 @@ def train_one(kind: str, train: dict, valid: dict, args: argparse.Namespace, dev
     YT, YL = torch.from_numpy(types).long().to(device), torch.from_numpy(train["light"]).long().to(device)
     W = torch.from_numpy(train["w"]).float().to(device)
     plateau = torch.optim.lr_scheduler.ReduceLROnPlateau(opt, mode="max", factor=0.5, patience=3) if args.scheduler == "plateau" else None
+    pairs = build_pairs(train) if args.pair_aug_weight > 0 else np.zeros((0, 2), np.int64)
+    if len(pairs):
+        print(kind, f"paired ranking: {len(pairs)} (flashing, not flashing) pairs", flush=True)
+    PAIRS = torch.from_numpy(pairs).to(device)
     best, best_state, history, step, stale = -1.0, None, [], 0, 0
     for epoch in range(args.epochs):
         model.train()
@@ -313,6 +340,16 @@ def train_one(kind: str, train: dict, valid: dict, args: argparse.Namespace, dev
                 rank_loss = F.softplus(args.pair_freeze_margin - (ll_real - ll_frz)).mean()
                 frz_bce = F.binary_cross_entropy_with_logits(ll_frz, torch.zeros_like(ll_frz))
                 loss = loss + args.pair_freeze_weight * (rank_loss + 0.5 * frz_bce)
+
+            if len(PAIRS):
+                pk = PAIRS[torch.randint(len(PAIRS), (max(8, args.batch // 4),), device=device)]
+                both = pk.reshape(-1)
+                xp, mp = augment(X[both], M[both].clone(), args.emb_drop, min_prefix=0, grid_dim=args.grid_dim)
+                _, llp, _ = model(xp, mp)
+                llp = llp.reshape(-1, 2)
+                pair_loss = F.softplus(args.pair_freeze_margin - (llp[:, 0] - llp[:, 1])).mean()
+                pair_bce = F.binary_cross_entropy_with_logits(llp, torch.tensor([1.0, 0.0], device=device).expand_as(llp))
+                loss = loss + args.pair_aug_weight * (pair_loss + 0.5 * pair_bce)
 
             opt.zero_grad(set_to_none=True)
             loss.backward()
@@ -406,6 +443,10 @@ def main() -> None:
     parser.add_argument("--pair-freeze-margin", type=float, default=2.5, help="logit margin for pairwise freeze ranking")
     parser.add_argument("--calibrate", action="store_true", default=True, help="fit post-hoc temperature scaling on valid")
     parser.add_argument("--no-calibrate", dest="calibrate", action="store_false")
+    parser.add_argument("--pair-aug-weight", type=float, default=0.0,
+                        help="weight of the ranking loss between flashing / non-flashing versions of the same real window (paired_aug)")
+    parser.add_argument("--paired-share", type=float, default=0.5, help="sampling share of paired_aug windows relative to one real source")
+    parser.add_argument("--no-paired", action="store_true", help="drop paired_aug windows from train (reference runs)")
     parser.add_argument("--grid-dim", type=int, default=-1,
                         help="trailing flicker-grid features (-1 = infer from the feature size, 0 = none)")
     parser.add_argument("--band", action="store_true", help="1-5 Hz band energy branch in the tcn2/tcn2d light stream")
@@ -420,6 +461,9 @@ def main() -> None:
         flash_part = int(train["x"].shape[2]) - EMBED_DIM
         args.grid_dim = NUM_GRID_FEATURES if flash_part in (NUM_GRID_FEATURES + 6, NUM_GRID_FEATURES + 12) else 0
     print("grid_dim", args.grid_dim, "band", args.band, flush=True)
+    if args.no_paired and "src" in train:
+        keep = train["src"] != SOURCE_IDS["paired_aug"]
+        train = {k: v[keep] for k, v in train.items()}
     if args.still_light_ignore:
         st = (train["src"] == SOURCE_IDS["still"]) & (train["type"] != CIVILIAN)
         train["light"] = np.where(st, IGNORE, train["light"])
