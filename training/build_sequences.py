@@ -14,6 +14,14 @@ Stage ``assemble``: tracks are labelled and cut into windows.
   light labels by default; amber ``warning_light`` beacons (tow trucks, roadwork
   and snowploughs) become hard light negatives unless ``--include-warning-lights``
   is passed.
+* Optional synthetic CARLA clips (``--carla-root``, ``--carla-tracks``,
+  ``--carla-features``; tracks from ``training/extract_tracks.py --carla``) are
+  labelled from their per-frame ground truth: a track takes the CARLA actor it
+  overlaps most (IoU >= 0.3); an emergency actor gives the vehicle type and,
+  per window, the light label (``lights_active`` in >= 75 % of the annotated
+  frames -> 1, in none -> 0, otherwise ignored). CARLA train and valid clips
+  go to the ``train`` split only (source ``carla``); CARLA test clips stay out
+  for ``training/evaluate_carla.py``, and model selection stays on real valid.
 """
 
 from __future__ import annotations
@@ -37,7 +45,8 @@ from training.common import preprocess_batch
 from training.prepare_crops import expand_crop
 
 TARGET_FPS = 15.0
-SOURCE_IDS = {"matched": 0, "unmatched": 1, "intersection": 2, "still": 3}
+SOURCE_IDS = {"matched": 0, "unmatched": 1, "intersection": 2, "still": 3, "carla": 4}
+CARLA_TYPES = {"policja": 0, "straz_pozarna": 1, "karetki": 2}
 
 
 def load_student(path: Path, device: torch.device) -> StudentNet:
@@ -258,6 +267,63 @@ def label_video(meta: dict, annotations: dict[str, list[dict]]) -> dict[int, tup
     return link_fragments(tracks, labelled, max_gap=int(fps))
 
 
+def label_carla(meta: dict, root: Path) -> dict[int, tuple[int, dict[int, bool]]]:
+    """Map tracker ids of a CARLA clip to ``(vehicle_type, {frame: lights_active})`` from the ground truth."""
+    gt: dict[int, list[dict]] = {}
+    for line in (root / meta["frame_annotations"]).read_text().splitlines():
+        e = json.loads(line)
+        gt[int(round(e["timestamp_s"] * meta["fps"]))] = e["objects"]
+    votes: dict[int, list[int]] = defaultdict(list)
+    actors: dict[int, dict] = {}
+    for entry in meta["frames"]:
+        objs = gt.get(entry["f"], [])
+        for obj in entry["objs"]:
+            best = max(objs, key=lambda o: iou(obj["box"], o["xyxy_norm"]), default=None)
+            if best is not None and iou(obj["box"], best["xyxy_norm"]) >= 0.3:
+                votes[obj["id"]].append(best["track_id"])
+                actors.setdefault(best["track_id"], {})[entry["f"]] = best
+    out = {}
+    for tid, v in votes.items():
+        actor = max(set(v), key=v.count)
+        first = next(iter(actors[actor].values()))
+        if first.get("emergency") and first["cls"] in CARLA_TYPES:
+            out[tid] = (CARLA_TYPES[first["cls"]], {f: bool(o.get("lights_active")) for f, o in actors[actor].items()})
+        else:
+            out[tid] = (CIVILIAN, {})
+    return out
+
+
+def carla_window_light(lights: dict[int, bool], f0: int, f1: int) -> int:
+    """Light label of frames ``f0..f1`` of a CARLA emergency actor (1, 0 or IGNORE)."""
+    states = [lights[f] for f in range(f0, f1 + 1) if f in lights]
+    if not states:
+        return IGNORE
+    frac = sum(states) / len(states)
+    return 1 if frac >= 0.75 else 0 if frac == 0 else IGNORE
+
+
+def add_carla(args: argparse.Namespace, add) -> None:
+    """Add windows of the CARLA train / valid clips to the ``train`` split."""
+    for feat_file in sorted(args.carla_features.glob("*.npz")):
+        meta = json.loads((args.carla_tracks / f"{feat_file.stem}.json").read_text())
+        if meta["split"] not in ("train", "valid"):
+            continue
+        z = np.load(feat_file)
+        step = int(z["step"])
+        labelled = label_carla(meta, args.carla_root)
+        for tid in np.unique(z["ids"]):
+            if int(tid) not in labelled:
+                continue
+            sel = np.where(z["ids"] == tid)[0]
+            order = sel[np.argsort(z["frames"][sel])]
+            tr = {"frames": z["frames"][order].tolist(), "feats": z["feats"][order].astype(np.float32)}
+            vt, lights = labelled[int(tid)]
+            stride = args.em_stride if vt != CIVILIAN else args.civ_stride
+            for x, m, f0, f1 in windows_for_track(tr, step, stride, args.min_valid, args.window):
+                yl = 0 if vt == CIVILIAN else carla_window_light(lights, f0, f1)
+                add("train", x, m, vt, yl, args.carla_weight, "carla", meta["id"])
+
+
 def windows_for_track(tr: dict, step: int, stride: int, min_valid: int, window: int = WINDOW):
     """Yield ``(features, mask, first_frame, last_frame)`` windows of a track."""
     frames = np.asarray(tr["frames"])
@@ -337,6 +403,8 @@ def assemble(args: argparse.Namespace) -> None:
                     if rng.random() < args.intersection_keep:
                         add(split, x, m, CIVILIAN, 0, 1.0, src, clip)
 
+    if args.carla_features:
+        add_carla(args, add)
     if args.stills:
         use_ext = args.extended_flash or (feat_dim == 140)
         add_stills(args, add, extended_flash=use_ext)
@@ -409,6 +477,10 @@ def main() -> None:
     parser.add_argument("--still-light-neg", action="store_true", help="label emergency stills as lights not flashing")
     parser.add_argument("--extended-flash", action="store_true", help="extract 12-D flash features (blown halo + L/R halves)")
     parser.add_argument("--include-warning-lights", action="store_true", help="treat amber warning lights as positive")
+    parser.add_argument("--carla-root", type=Path, help="CARLA dataset root (per-frame ground truth)")
+    parser.add_argument("--carla-tracks", type=Path, help="track files of training/extract_tracks.py --carla")
+    parser.add_argument("--carla-features", type=Path, help="features of the CARLA tracks (stage extract)")
+    parser.add_argument("--carla-weight", type=float, default=1.0, help="sample weight of CARLA windows")
     args = parser.parse_args()
     args.max_stills = {"train": 6000, "valid": 1500, "test": 1500}
     if args.stage == "extract":

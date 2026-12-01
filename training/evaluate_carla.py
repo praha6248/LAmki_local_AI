@@ -7,7 +7,9 @@ generated with controlled light states (``manifest.csv`` column ``ev_lights``,
 
 * ``ev_lights = on``  -> positive clip: an alarm is expected; localisation is
   scored against the ground-truth emergency-vehicle boxes of the per-frame JSONL;
-* ``ev_lights = off`` -> every alarm is a false alarm.
+* ``ev_lights = off`` -> every alarm is a false alarm;
+* ``ev_lights = switch_on / switch_off`` -> lights change during the clip: reported
+  as their own groups only (localisation still uses the per-frame light state).
 
 Results are reported per coverage group and per weather. They are kept apart
 from the real test numbers (synthetic domain).
@@ -85,8 +87,8 @@ def main() -> None:
         for r in rows:
             res = run_clip(detector, args.carla / r["mp4"], args.max_frames)
             cm = clip_metrics(res, args.min_alarm_frames)
-            cm.update(group=r["coverage_group"], weather=r["weather"], scenario=r["scenario"], lights=r["ev_lights"])
-            if r["ev_lights"] == "on":
+            cm.update(group=r["coverage_group"] if r["ev_lights"] in ("on", "off") else r["ev_lights"], weather=r["weather"], scenario=r["scenario"], lights=r["ev_lights"])
+            if r["ev_lights"] != "off":
                 w, h = res["size"]
                 gt = ev_boxes(args.carla / r["frame_annotations"], w, h, res["fps"])
                 cm["loc_total"] = sum(len(b) for f, b in gt.items() if f < len(res["frames"]))
@@ -96,9 +98,9 @@ def main() -> None:
         groups, weather = defaultdict(list), defaultdict(list)
         for c in per_clip.values():
             groups[c["group"]].append(c)
-            weather[f"{c['weather']}/{'on' if c['lights'] == 'on' else 'off'}"].append(c)
+            weather[f"{c['weather']}/{c['lights']}"].append(c)
         on = [c for c in per_clip.values() if c["lights"] == "on"]
-        off = [c for c in per_clip.values() if c["lights"] != "on"]
+        off = [c for c in per_clip.values() if c["lights"] == "off"]
         report[variant] = {"split": args.split, "options": options,
                            "recall_lights_on": summarise(on)["alarm_rate"],
                            "false_alarm_rate_lights_off": summarise(off)["alarm_rate"],

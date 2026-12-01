@@ -232,6 +232,7 @@ def train_one(kind: str, train: dict, valid: dict, args: argparse.Namespace, dev
     w_src = np.zeros(n)
     for s in np.unique(src):
         w_src[src == s] = 1.0 / (src == s).sum()
+    w_src[src == SOURCE_IDS["carla"]] *= args.carla_share   # synthetic windows: smaller share than a real source
     pos = train["light"] == 1
     w_src[pos] *= 3.0
     em_off = (train["type"] >= 0) & (train["type"] != CIVILIAN) & (train["light"] == 0)
@@ -376,6 +377,8 @@ def main() -> None:
     parser.add_argument("--patience", type=int, default=0, help="early stopping patience in epochs (0 = off)")
     parser.add_argument("--tag", default="", help="suffix of the output files")
     parser.add_argument("--select", default="auc", choices=["auc", "f1"])
+    parser.add_argument("--carla-share", type=float, default=0.5,
+                        help="sampling share of the CARLA source relative to one real source")
     parser.add_argument("--still-light-ignore", action="store_true", help="do not use emergency stills as light negatives")
     parser.add_argument("--freeze-neg", type=float, default=0.0, help="probability of turning an emergency window into a frozen negative")
     parser.add_argument("--pair-freeze-weight", type=float, default=0.5, help="weight of pairwise real-vs-frozen ranking loss")
