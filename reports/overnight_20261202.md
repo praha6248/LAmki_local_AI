@@ -111,6 +111,19 @@ Różnice FPS wynikają częściowo z tego, że runy były w różnym czasie na 
 
 Zastrzeżenie: w klipie `lo_pexels_6160050` mogą świecić czerwone narożne lampy; trzeba go sprawdzić ponownie. Alarmują na nim tcn_lab, tcngrid, d1band i tcnv2.
 
+## Decyzja composite: typ z tcn_lab, światła z tcn2d (inna sesja, `../cache/night/composite/`)
+
+- Wynik = P(typ) z tcn_lab × P(światła) z modelu tcn2d.
+- Strojone na valid z bramką typu. Na valid obie wersje mają recall 89 %, FA na skrzyżowaniach 9 % i lights-off 1/3; objective ok. 0,71 (najlepszy z całej nocy).
+
+| Konfiguracja | Parametry (thr/att/rel/min/bramka) | Recall | FA skrzyż. | FA lights-off (test) | FA lights-off (14 extra) | TTA | Lokalizacja | CARLA lights-off FA |
+|---|---|---|---|---|---|---|---|---|
+| tcn_lab | 0.45/1/12/6/– | 73,3 % | 0/12 | 1/2 | 12/14 | 1,53 s | 0,385 | 21,6 % |
+| lab_grid | 0.10/1/12/1/0.85 | 66,7 % | 1/12 | 1/2 | 10/14 | 1,47 s | 0,312 | 16,2 % |
+| lab_v2band | 0.15/1/12/2/0.85 | 63,3 % | 0/12 | 1/2 | 10/14 | 0,93 s | 0,413 | 13,5 % |
+
+**Wniosek:** composite zachowuje większość recall tcn_lab i ma najlepszy TTA oraz lokalizację (lab_v2band). Prawie nie zmniejsza jednak FA przy wyłączonych światłach (10/14 vs 12/14). Bardzo niski próg (0,10–0,15) sprawia, że o decyzji praktycznie decyduje typ pojazdu. Na CARLA recall przy włączonych światłach jest dla wszystkich wariantów 1/6 (zbiór aktywnych jest bardzo mały).
+
 ## OR tcn_lab + v2real
 
 - **Na test (per klip):**
@@ -183,6 +196,6 @@ Light recall z pretreningiem też był niższy. Nie uruchamiałem e2e.
 ## Rekomendacje (do decyzji użytkownika)
 
 1. Pozostawić `tcn_lab` jako domyślny model.
-2. Jeżeli priorytetem są FA przy pojazdach z wyłączonymi światłami, kandydatem jest `v2real`: 0/12 na skrzyżowaniach, 0/2 lights-off na real test, 2/14 na dodatkowym zbiorze lights-off (tcn_lab: 12/14) i 8 % lights-off na CARLA. Traci jednak około 23 pp recall. Nie wdrażać bez decyzji. Wyniki sesji composite (typ z tcn_lab, światła z tcn2d) dopiszę, gdy będą gotowe.
+2. Jeżeli priorytetem są FA przy pojazdach z wyłączonymi światłami, kandydatem jest `v2real`: 0/12 na skrzyżowaniach, 0/2 lights-off na real test, 2/14 na dodatkowym zbiorze lights-off (tcn_lab: 12/14) i 8 % lights-off na CARLA. Traci jednak około 23 pp recall. Nie wdrażać bez decyzji. Composite (typ z tcn_lab, światła z tcn2d) nie rozwiązuje problemu lights-off (10/14). Kompromisem do zbadania jest composite strojony z twardym ograniczeniem FA na lights-off, np. z wyższym minimalnym progiem świateł.
 3. Następny krok: więcej pozytywnych klipów z rzadkimi typami (amerykańskie wozy strażackie, które tcn2d pomija) w train. Stały podział valid/test jest za mały do wiarygodnego porównania; warto rozważyć walidację krzyżową na klipach.
 4. Kandydaci (IR) leżą w `../cache/night/models/`. Nic nie zostało zmienione w `models/` ani w domyślnych wartościach `EdgeConfig`.
