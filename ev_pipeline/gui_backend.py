@@ -13,14 +13,14 @@ from .variants import EdgeConfig, EmbeddingTemporalDetector
 from .video_io import VideoSink, VideoSource
 
 class GuiPipeline:
-    """Process video with the same tcn_lab configuration as the CLI."""
+    """Process video with the same default configuration as the CLI."""
 
     def __init__(self, models_dir: Path, det_device: str = "CPU", app_device: str = "CPU", detect_every: int = 1) -> None:
         self.detector = EmbeddingTemporalDetector(EdgeConfig(
             models_dir=models_dir, detector_device=f"{det_device},CPU",
             embed_device=f"{app_device},CPU", detect_every=detect_every,
         ))
-        self.info = f"YOLO:{self.detector.yolo.device}  model:tcn_lab"
+        self.info = f"YOLO:{self.detector.yolo.device}  model:{self.detector.cfg.temporal}"
 
     def process(self, video, out_dir=None, write_video: bool = True, realtime: bool = False, json_path: str | None = "",
                 video_path=None, max_frames: int | None = None, prefetch: int = 8, hook=None) -> dict:
