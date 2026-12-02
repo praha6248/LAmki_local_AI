@@ -213,6 +213,37 @@ lokalny znacznik PTS `timestamp_s`; ramki `xyxy_norm` używają kolejności
 JSONL `quality=tracking_fb` oznacza ramki propagowane przez śledzenie od
 pozycji oznaczonej ręcznie, a nie narysowane ręcznie.
 
+## Po co dane syntetyczne i bliźniaki
+
+Główny problem modelu: alarm ma zależeć od **migającego koguta**, a nie od samego
+wyglądu pojazdu uprzywilejowanego. Realne nagrania prawie nie zawierają karetek
+i wozów ze zgaszonymi lampami, więc model łatwo uczy się skrótu „wygląda jak
+karetka = alarm”. Każde źródło poniżej odpowiada na inne pytanie:
+
+| Źródło | Do czego służy | Czego nie daje |
+|---|---|---|
+| **CARLA** (`carla_500`) | dużo scen z ruchem, pogodą, nocą i deszczem, z etykietami świateł na klatkę; dodatkowe okna treningowe i osobny tor testu per pogoda | realistycznego wyglądu; dokładnych par: każde odtworzenie sceny różni się fizyką i ruchem, więc nie da się pokazać tej samej klatki z kogutem i bez |
+| **Blender, tryb proceduralny** (`blender_v2`) | **dokładne bliźniaki**: scena renderowana warstwami (tło + każda grupa lamp osobno), więc ta sama klatka istnieje z kogutem włączonym i wyłączonym; dowolny wzór błysku, PWM LED, czas naświetlania, rolling shutter; tani test, czy model patrzy na kogut | realizmu: proste bryły, więc słabo nadaje się do nauki wyglądu i detekcji |
+| **Blender, tryb fotograficzny** (`blender_photo_v1`) | te same dokładne bliźniaki, ale z prawdziwym tłem i oświetleniem z panoramy HDR oraz teksturowanym modelem karetki | różnorodności: jedna panorama, jeden model, nieruchoma kamera |
+| **Omniverse RTX** (pilot `omniverse_foto`) | fotorealistyczny render z ray tracingiem i maskami; para bez sygnału / słaby / mocny błysk jako test regresji | gotowego zbioru do treningu (kierunek dalszy, opis niżej) |
+| **Pary z realnych nagrań** (`training/paired_aug.py`) | realne wozy z dorysowanym lub usuniętym kogutem: bliźniaki w domenie prawdziwych kamer | idealnej zgodności: dorysowany kogut jest przybliżeniem |
+| **Realne klipy ze zgaszonymi lampami** (`dataset_pobrane/lights_off`) | prawdziwe negatywy, których brakuje w zbiorze; połowa idzie do treningu, połowa zostaje tylko do testu | dużej liczby: 14 zweryfikowanych klipów |
+
+Co z tego wynikło (noc 1–2 grudnia 2026, szczegóły w `reports/overnight_20261202*.md`):
+
+* Bliźniaki z Blendera i Omniverse **pokazały skrót wyglądowy wprost**: domyślny
+  `tcn_lab` alarmuje w 73 % klatek zarówno na karetce bez sygnału, jak i ze
+  słabym oraz mocnym błyskiem; na 14 realnych klipach ze zgaszonymi lampami
+  alarmuje na 12.
+* Modele z osobnym strumieniem światła (`tcn2d`) reagują na kogut (np. 0 % bez
+  sygnału i 78 % przy mocnym błysku), ale na realnym teście wykrywają mniej
+  (37–57 % zamiast 73 %). Dane syntetyczne nie usunęły tego spadku, dlatego
+  domyślny model pozostaje bez zmian.
+* Najważniejszą rolą danych syntetycznych jest więc **test regresji**: każda
+  zmiana modelu jest sprawdzana na tych samych bliźniakach, zanim trafi na realny
+  test. Do treningu najbardziej obiecujące są dane realne (pary z realnych
+  nagrań i realne negatywy).
+
 ## Syntetyczne klipy CARLA
 
 Zbiór realny rozszerza materiał syntetyczny z symulatora **CARLA**.
@@ -238,7 +269,8 @@ osobno od realnych — domena jest inna.
 modułami lamp, różnymi wzorami błysku i opcjonalną symulacją rolling shutter
 (`../dataset_syntetyczny/blender_v1/`, format jak CARLA). Każda scena ma
 **bliźniaka identycznego co do piksela poza lampami** (światła włączone /
-wyłączone), więc model, który alarmuje na obu, reaguje na wygląd pojazdu, a nie
+wyłączone; od `blender_v2`, w `blender_v1` wersja bez świateł miała inną jasność
+całej klatki), więc model, który alarmuje na obu, reaguje na wygląd pojazdu, a nie
 na błysk. Zbiór można dołożyć do treningu jako kolejne źródło syntetyczne:
 `build_sequences assemble --synthetic-extra ROOT:TRACKS:FEATURES[:WEIGHT]`.
 
