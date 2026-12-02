@@ -43,6 +43,10 @@ DLS_THRESHOLD = 0.40   # combined emergency alarm threshold of the temporal deci
 # Colour conversion on all CPU cores (n-threads=0 = automatic): single-threaded videoconvert was
 # the bottleneck on 1080p60 (29.8 FPS for the whole pipeline; 60.3 FPS with all cores).
 VIDEOCONVERT = "videoconvert n-threads=0"
+# Roof flicker energy (1-5 Hz, flicker.py) the combined and light alarms need. tcn_lab alone fires on
+# emergency vehicles with the lights off; on verified lights-off clips the gate cut the false-alarm
+# time by 43 % with all 16 checked active-light vehicles still detected (release dataset 2026-12-02).
+DLS_FLICKER_GATE = 0.03
 
 
 @dataclass
@@ -70,6 +74,7 @@ class DlStreamerConfig:
     tracks_out: str | None = None
     tracker: str = "short-term-imageless"
     min_box: int | None = None  # smallest vehicle box side (pixels) the decision considers; None: 16
+    flicker_gate: float | None = None  # roof flicker energy the alarms need; None: DLS_FLICKER_GATE
     output_video: Path | None = None
     output_json: str | None = None
     display: bool = False
@@ -206,6 +211,7 @@ def _single_stream_branch(cfg: DlStreamerConfig, shared_instances: bool = False)
         py_kwargs["json_out"] = str(frames_path(cfg.output_json).resolve())
     elif cfg.output_json == "-":
         py_kwargs["json_out"] = "-"
+    py_kwargs["flicker_gate"] = cfg.flicker_gate if cfg.flicker_gate is not None else DLS_FLICKER_GATE
     if cfg.min_box is not None:
         py_kwargs["min_box"] = int(cfg.min_box)
     if cfg.tracks_out:
@@ -295,6 +301,7 @@ def build_multistream_gst_pipeline(sources: list[str], base_cfg: DlStreamerConfi
             det_conf=base_cfg.det_conf,
             tracker=base_cfg.tracker,
             min_box=base_cfg.min_box,
+            flicker_gate=base_cfg.flicker_gate,
             output_json=f"{Path(base_cfg.output_json).stem}_cam{idx}.jsonl" if base_cfg.output_json else None,
             mqtt_address=base_cfg.mqtt_address,
             mqtt_topic=base_cfg.mqtt_topic,

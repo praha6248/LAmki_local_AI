@@ -43,6 +43,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--zero-copy", action="store_true", help="DL Streamer: keep frames in Intel iGPU VA memory (VAMemory) with vaapi-surface-sharing")
     parser.add_argument("--det-conf", type=float, help="DL Streamer: gvadetect confidence threshold (default: 0.30)")
     parser.add_argument("--dls-tracker", default="short-term-imageless", choices=["short-term-imageless", "zero-term-imageless", "zero-term"], help="DL Streamer: gvatrack tracking type")
+    parser.add_argument("--flicker-gate", type=float, help="DL Streamer: roof flicker energy (1-5 Hz) the alarms need (default: 0.03; 0 disables)")
     parser.add_argument("--min-box", type=int, help="DL Streamer: smallest vehicle box side in pixels (default: 16)")
     parser.add_argument("--tracks-jsonl", help=argparse.SUPPRESS)  # DL Streamer: per-frame track states for the app
     parser.add_argument("--gva-classify", action="store_true", help="DL Streamer: embed vehicle crops with gvaclassify (faster; default embeds them in gvapython like the Python backend)")
@@ -115,6 +116,7 @@ def _run_dlstreamer(args: argparse.Namespace) -> int:
         gva_classify=args.gva_classify,
         tracks_out=args.tracks_jsonl,
         min_box=args.min_box,
+        flicker_gate=args.flicker_gate,
         det_conf=args.det_conf,
         tracker=args.dls_tracker,
         output_video=output_video,

@@ -52,6 +52,7 @@ class GvaTemporalDecider:
         buffer_ttl_s: float = 1.0,
         hsv_flash: bool = True,
         preload_embedder: bool = False,
+        flicker_gate: float = 0.0,
         json_out: str = "",
         tracks_out: str = "",
         stream_id: str = "cam0",
@@ -81,6 +82,7 @@ class GvaTemporalDecider:
                 emergency_threshold=edge_cfg.emergency_threshold,
                 warning_lights_threshold=edge_cfg.warning_lights_threshold,
                 buffer_ttl_s=edge_cfg.buffer_ttl_s,
+                flicker_gate=float(flicker_gate),
             )
         )
         self.decider.reset(float(fps))
@@ -240,6 +242,14 @@ class GvaTemporalDecider:
 
         # IMPORTANT for Zero-Copy (VAMemory): never call frame.data() on unsampled frames
         # or when no vehicles are present.
+        if tracks and self.hsv_flash:
+            # Roof flicker grid of every track on every frame (frames are in system memory here;
+            # the zero-copy mode keeps them on the GPU and skips it).
+            with self._mapped(frame) as pixels:
+                bgr = pixels[..., :3] if pixels.ndim == 3 and pixels.shape[2] >= 3 else pixels
+                for tid, box, _ in tracks:
+                    self.decider.observe_grid(tid, bgr, box, idx, sampled)
+
         if sampled and tracks:
             need_pixels = self.hsv_flash
             embs: list[np.ndarray | None] = []

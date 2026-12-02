@@ -205,9 +205,9 @@ def test_shared_decider_exact_parity_between_python_and_gvapython(tmp_path: Path
         vf = _MockVideoFrame(img, rois)
         assert gva.process_frame(vf) is True
 
-        # Unsampled odd frames must NEVER map pixel data from VA memory!
-        if idx % 2 == 1:
-            assert vf.data_calls == 0
+        # System-memory frames are mapped on every frame for the roof flicker grid
+        # (the zero-copy test below checks that VA memory is never mapped).
+        assert vf.data_calls <= 2
 
         sampled = direct.is_sampled_frame(idx)
         alive = {7} if idx != 14 else set()
@@ -353,7 +353,7 @@ def test_default_pipeline_matches_python_backend_features(sample_video: Path, al
     # 3-channel BGR makes gvadetect swap red and blue in the frame itself.
     assert 'format=BGRx"' in gst and 'format=BGR"' not in gst
     # Defaults from the DL Streamer parameter sweep (README).
-    assert "threshold=0.30" in detect and '"threshold":0.4' in gst
+    assert "threshold=0.30" in detect and '"threshold":0.4' in gst and '"flicker_gate":0.03' in gst
     cfg.det_conf, cfg.threshold = 0.5, 0.6
     tuned = build_gst_pipeline(cfg)
     assert "threshold=0.50" in tuned and '"threshold":0.6' in tuned
@@ -419,3 +419,32 @@ def test_track_states_for_the_app_are_written_per_frame(tmp_path: Path):
     track = lines[-1]["tracks"][0]
     assert track["id"] == 3 and track["box"] == [100, 80, 260, 200]
     assert {"emergency_prob", "light_prob", "show_vehicle_box", "warning_lights_detected"} <= set(track)
+
+
+@pytest.mark.skipif(not (MODELS_DIR / "temporal_tcn_lab.xml").is_file(), reason="temporal_tcn_lab.xml missing")
+def test_flicker_gate_blocks_alarms_without_roof_flicker():
+    """With the gate on, a high model score alone does not raise the alarm; roof flicker does."""
+    from ev_pipeline.decider import TrackBuffer
+
+    decider = TrackTemporalDecider(TemporalDecisionConfig(models_dir=MODELS_DIR, temporal="tcn_lab", flicker_gate=0.01, min_updates=1))
+    steady, flashing = TrackBuffer(), TrackBuffer()
+    for buf, energy in ((steady, 0.0), (flashing, 0.5)):
+        buf.updates, buf.score, buf.p_light, buf.p_emergency, buf.flicker = 5, 0.9, 0.9, 0.95, energy
+        decider._update_alarms(buf)
+    assert not steady.active and not steady.warning_lights.active and steady.emergency.active
+    assert flashing.active and flashing.warning_lights.active
+
+
+def test_roof_flicker_energy_separates_flashing_from_steady():
+    """The roof grid energy is high for an alternating beacon and zero for a steady vehicle."""
+    decider = TrackTemporalDecider.__new__(TrackTemporalDecider)
+    decider.cfg = TemporalDecisionConfig(models_dir=MODELS_DIR)
+    decider.buffers = {}
+    decider.window = 16
+    for tid, flashes in ((1, True), (2, False)):
+        for i in range(32):
+            img = np.full((120, 160, 3), 70, np.uint8)
+            if flashes and (i // 4) % 2 == 0:
+                img[10:30, 40:120] = (255, 40, 0)
+            decider.observe_grid(tid, img, (20, 0, 140, 110), i, sampled=i % 2 == 0)
+    assert decider.buffers[1].flicker > 10 * max(decider.buffers[2].flicker, 1e-6)

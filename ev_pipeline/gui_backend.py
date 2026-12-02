@@ -111,6 +111,7 @@ def track_states(debug: dict, visible_tracks: set) -> list[dict]:
             "emergency_vehicle_detected": d.get("emergency_vehicle_detected"),
             "warning_lights_detected": d.get("warning_lights_detected"),
             "show_vehicle_box": tid in visible_tracks,
+            **({"flicker": round(float(d["flicker"]), 5)} if "flicker" in d else {}),
         })
     return tracks
 
