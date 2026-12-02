@@ -1,4 +1,5 @@
-# Base service (CPU). GPU/NPU access and the app window come from overlay files:
+# The app analyses videos with Intel DL Streamer inside this container (Dockerfile.evd).
+# GPU/NPU access and the app window come from overlay files:
 #   Windows + Docker Desktop: -f docker-compose.evd.yml -f docker-compose.wsl.yml -f docker-compose.gui-windows.yml
 #   Linux:                    -f docker-compose.evd.yml -f docker-compose.linux.yml -f docker-compose.gui-linux.yml
 services:
@@ -9,7 +10,8 @@ services:
     image: lamki-evd
     volumes:
       - ./src:/app/src                            # code mounted live: no rebuild needed after code changes
-      - ./ev_pipeline:/app/ev_pipeline              # variant A
+      - ./ev_pipeline:/app/ev_pipeline              # variant A (DL Streamer backend included)
+      - ./dlstreamer:/app/dlstreamer:ro
       - ./models:/app/models
       - ./test_videos:/app/test_videos
       - ./output:/app/output
@@ -17,3 +19,6 @@ services:
       - ../dataset_ujednolicony:/app/dataset:ro   # team dataset next to the repo folder (read-only)
       - hf-cache:/root/.cache                     # downloaded weights (Hugging Face / Ultralytics)
     working_dir: /app
+
+volumes:
+  hf-cache:

@@ -13,21 +13,26 @@ records (both to ``JsonMetadataWriter`` and as ``GstGVAMeta`` messages for
 
 from __future__ import annotations
 
+import atexit
+import contextlib
 import json
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 import numpy as np
 
-from ..decider import TemporalDecisionConfig, TrackTemporalDecider, expand_box
-from ..detection import FrameResult
-from ..fps import FpsMeter
-from ..metadata import JsonMetadataWriter
-from ..ov_runtime import compile_with_fallback
-from ..variants import EdgeConfig, letterbox_batch
+# Absolute imports: gvapython loads this file by path, outside its package.
+from ev_pipeline.decider import TemporalDecisionConfig, TrackTemporalDecider, expand_box
+from ev_pipeline.detection import FrameResult
+from ev_pipeline.fps import FpsMeter
+from ev_pipeline.gui_backend import track_states, visible_track_ids
+from ev_pipeline.metadata import JsonMetadataWriter
+from ev_pipeline.ov_runtime import StudentEmbedder
+from ev_pipeline.variants import EdgeConfig
 
 ALLOWED_ROI_LABELS: frozenset[str] = frozenset({"", "vehicle", "car", "motorcycle", "bus", "truck"})
+LIGHTBAR_LABEL = ""  # unlabeled box: its text would cover the vehicle label just above
 
 
 class GvaTemporalDecider:
@@ -47,6 +52,7 @@ class GvaTemporalDecider:
         buffer_ttl_s: float = 1.0,
         hsv_flash: bool = True,
         json_out: str = "",
+        tracks_out: str = "",
         stream_id: str = "cam0",
     ) -> None:
         """Initialise the shared temporal decision engine from ``gvapython`` ``kwarg``."""
@@ -80,8 +86,8 @@ class GvaTemporalDecider:
         self.models_dir = edge_cfg.models_dir
         self.embed_device = embed_device
         self.embed_batch = edge_cfg.embed_batch
-        self._fallback_embed_req = None
-        self._embed_size = 160
+        self.max_tracks_cfg = edge_cfg.max_tracks
+        self._embedder: StudentEmbedder | None = None
 
         self.fps = float(fps) if fps > 0 else 30.0
         self.min_box = int(min_box)
@@ -95,25 +101,28 @@ class GvaTemporalDecider:
         self._last_ts = time.perf_counter()
         self.emergency_frames = 0
         self.writer = JsonMetadataWriter(json_out, video={"stream_id": stream_id, "fps": self.fps}) if json_out else None
-
-    def _ensure_fallback_embedder(self) -> None:
-        """Lazily compile ``student_int8.xml`` only if upstream ``gvaclassify`` omitted a tensor."""
-        if self._fallback_embed_req is not None:
-            return
-        compiled, _ = compile_with_fallback(self.models_dir / "student_int8.xml", self.embed_device)
-        self._fallback_embed_req = compiled.create_infer_request()
-        self._embed_size = int(compiled.input(0).get_partial_shape()[2].get_length())
+        # Optional per-frame track states (JSON Lines) for the desktop app's live view.
+        self.emergency_threshold = edge_cfg.emergency_threshold
+        self.tracks_file = open(tracks_out, "w", encoding="utf-8", buffering=1) if tracks_out else None
+        # gvapython has no end-of-stream hook: finish the JSON document when the
+        # element is released or, at the latest, when the interpreter exits.
+        atexit.register(self.close)
 
     def _embed_fallback(self, crops: list[np.ndarray]) -> np.ndarray:
-        """Compute 128-D embeddings locally when not attached by ``gvaclassify``."""
-        self._ensure_fallback_embedder()
-        out = []
-        b = self.embed_batch
-        for i in range(0, len(crops), b):
-            chunk = crops[i : i + b]
-            self._fallback_embed_req.infer({0: letterbox_batch(chunk, self._embed_size, b)})
-            out.append(self._fallback_embed_req.get_output_tensor(0).data[: len(chunk)].copy())
-        return np.concatenate(out) if out else np.zeros((0, 128), dtype=np.float32)
+        """128-D embeddings of the (expanded) vehicle crops when ``gvaclassify`` attached none.
+
+        This is the default DL Streamer path: it uses the Python backend's
+        ``StudentEmbedder`` (same crops, letterbox and NPU/GPU model), so both
+        backends feed the TCN identical features.
+        """
+        if self._embedder is None:
+            self._embedder = StudentEmbedder(
+                self.models_dir / "student_int8.xml",
+                self.embed_device,
+                static_batch=self.embed_batch,
+                max_batch=max(self.embed_batch, self.max_tracks_cfg),
+            )
+        return self._embedder(crops)
 
     @staticmethod
     def _roi_box(roi: Any, width: int, height: int) -> tuple[int, int, int, int]:
@@ -160,13 +169,28 @@ class GvaTemporalDecider:
         return best_tid
 
     @staticmethod
-    def _frame_dimensions(frame: Any) -> tuple[int, int]:
+    @contextlib.contextmanager
+    def _mapped(frame: Any) -> Iterator[np.ndarray]:
+        """Map the frame's pixels for the duration of the ``with`` block.
+
+        ``gstgva.VideoFrame.data()`` is a context manager that unmaps the buffer
+        on exit; plain arrays (as returned by test doubles) are yielded as is.
+        """
+        data = frame.data()
+        if hasattr(data, "__enter__"):
+            with data as arr:
+                yield arr
+        else:
+            yield data
+
+    @classmethod
+    def _frame_dimensions(cls, frame: Any) -> tuple[int, int]:
         """Resolve ``(height, width)`` from ``gstgva.VideoFrame.video_info()`` without mapping pixels."""
         if hasattr(frame, "video_info"):
             info = frame.video_info()
             return int(info.height), int(info.width)
-        arr = frame.data()
-        return int(arr.shape[0]), int(arr.shape[1])
+        with cls._mapped(frame) as arr:
+            return int(arr.shape[0]), int(arr.shape[1])
 
     def process_frame(self, frame: Any) -> bool:
         """Process one ``gstgva.VideoFrame`` buffer in-place and return ``True``."""
@@ -205,7 +229,7 @@ class GvaTemporalDecider:
         alive = {tid for tid, _, _ in tracks}
         self.decider.prune(alive, idx, sampled)
 
-        # IMPORTANT for Zero-Copy (VASurface): never call frame.data() on unsampled frames
+        # IMPORTANT for Zero-Copy (VAMemory): never call frame.data() on unsampled frames
         # or when no vehicles are present.
         if sampled and tracks:
             need_pixels = self.hsv_flash
@@ -216,14 +240,15 @@ class GvaTemporalDecider:
                     need_pixels = True
                 embs.append(emb)
 
-            pixels = frame.data() if need_pixels else None
             crops: list[np.ndarray] = []
-            if pixels is not None:
-                # Handle BGRA/BGRX 4-channel VA-API surfaces transparently.
-                bgr = pixels[..., :3] if pixels.ndim == 3 and pixels.shape[2] >= 3 else pixels
-                for _, box, _ in tracks:
-                    r = expand_box(box, size)
-                    crops.append(bgr[r[1] : r[3], r[0] : r[2]])
+            if need_pixels:
+                with self._mapped(frame) as pixels:
+                    # Handle BGRA/BGRX 4-channel VA-API surfaces transparently. Crops are
+                    # copied because the buffer is unmapped when the block ends.
+                    bgr = pixels[..., :3] if pixels.ndim == 3 and pixels.shape[2] >= 3 else pixels
+                    for _, box, _ in tracks:
+                        r = expand_box(box, size)
+                        crops.append(np.ascontiguousarray(bgr[r[1] : r[3], r[0] : r[2]]))
 
             missing_idx = [i for i, e in enumerate(embs) if e is None]
             if missing_idx and crops:
@@ -241,18 +266,17 @@ class GvaTemporalDecider:
             self.decider.update_sampled(idx, [tid for tid, _, _ in tracks], emb_matrix, flash_out)
 
         detections, debug = self.decider.collect_detections(tracks, size)
-        active_by_tid = {d.track_id: d for d in detections if d.track_id is not None}
 
-        for tid, roi in roi_by_tid.items():
-            det = active_by_tid.get(tid)
-            if det is not None and hasattr(roi, "set_label"):
-                roi.set_label(f"EMERGENCY:{det.vehicle_type} {det.confidence:.2f}")
+        self._publish_regions(frame, detections)
 
         result = FrameResult(
             frame_index=idx,
             timestamp_ms=idx * 1000.0 / self.fps,
             vehicles=detections,
             pipeline_fps=self.meter.current,
+            # The two separate alarms, as in the Python backend's report.
+            emergency_vehicle_detected=any(t["emergency_vehicle_detected"] for t in debug.values()),
+            warning_lights_detected=any(t["warning_lights_detected"] for t in debug.values()),
         )
         self.emergency_frames += int(result.emergency_active)
         payload = result.to_dict()
@@ -261,11 +285,42 @@ class GvaTemporalDecider:
             frame.add_message(json.dumps(payload, separators=(",", ":")))
         if self.writer is not None:
             self.writer.write(result)
+            # gst-launch may exit without finalising Python: never keep frames buffered.
+            self.writer.flush()
+        if self.tracks_file is not None:
+            tracks = track_states(debug, visible_track_ids(debug, self.emergency_threshold))
+            self.tracks_file.write(json.dumps({"frame_index": idx, "tracks": tracks}, separators=(",", ":")) + "\n")
         return True
 
+    @staticmethod
+    def _publish_regions(frame: Any, detections: list) -> None:
+        """Add regions for active emergency vehicles (and their light bars).
+
+        gstgva regions have no label setter, so the decision is attached as new
+        regions labelled ``EMERGENCY <type>`` / ``lightbar``. The detector's own
+        ``vehicle`` regions stay (removing them leaves the GstAnalytics metadata
+        inconsistent); ``gvawatermark displ-cfg=hide-roi=vehicle`` hides them.
+        """
+        if not hasattr(frame, "add_region"):
+            return
+        for det in detections:
+            x1, y1, x2, y2 = (int(v) for v in det.box_2d)
+            frame.add_region(x1, y1, max(1, x2 - x1), max(1, y2 - y1), label=f"EMERGENCY {det.vehicle_type or ''}".strip(), confidence=float(det.confidence))
+            if det.lightbar_box_2d is not None:
+                lx1, ly1, lx2, ly2 = (int(v) for v in det.lightbar_box_2d)
+                frame.add_region(lx1, ly1, max(1, lx2 - lx1), max(1, ly2 - ly1), label=LIGHTBAR_LABEL, confidence=float(det.confidence))
+
+    def __del__(self) -> None:
+        """Finish the JSON document when gvapython releases the callback object."""
+        with contextlib.suppress(Exception):
+            self.close()
+
     def close(self) -> None:
-        """Flush and close the optional JSON metadata writer."""
-        if self.writer is not None:
+        """Flush and close the optional JSON metadata and track writers (idempotent)."""
+        if getattr(self, "tracks_file", None) is not None:
+            self.tracks_file.close()
+            self.tracks_file = None
+        if getattr(self, "writer", None) is not None:
             self.writer.close(
                 {
                     "frames": self.frame_index,

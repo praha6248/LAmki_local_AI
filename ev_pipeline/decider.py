@@ -21,10 +21,10 @@ import cv2
 import numpy as np
 
 from .detection import Detection, clip_box
-from .edge import WINDOW
-from .flash import NUM_EXTENDED_FLASH_FEATURES, FlashAnalyzer
+from .edge import EMBED_DIM, WINDOW
+from .flash import NUM_EXTENDED_FLASH_FEATURES, NUM_FLASH_FEATURES, FlashAnalyzer
+from .flash_legacy import LegacyFlashAnalyzer
 from .labels import CIVILIAN, VEHICLE_TYPES
-from .models.student import EMBED_DIM
 from .ov_runtime import compile_with_fallback
 
 GRID = 32
@@ -134,6 +134,9 @@ class TrackTemporalDecider:
         self.feat_dim = int(shape[2].get_length())
         self.flash_dim = self.feat_dim - EMBED_DIM
         self.flash = FlashAnalyzer(extended=(self.flash_dim == NUM_EXTENDED_FLASH_FEATURES))
+        # 6-D models (tcn_lab) were trained on the legacy photometry, as in EmbeddingTemporalDetector
+        # (see flash_legacy.py); the new photometry switches their light alarm off.
+        self.legacy_flash = LegacyFlashAnalyzer() if self.flash_dim == NUM_FLASH_FEATURES else None
         self.min_samples = max(1, self.window // 2) if cfg.min_samples is None else cfg.min_samples
         if not 1 <= self.min_samples <= self.window:
             raise ValueError(f"min_samples must be between 1 and {self.window}")
@@ -159,9 +162,13 @@ class TrackTemporalDecider:
         The roof brightness baseline of ``track_id`` (rolling median) is used as
         the reference level, as in the Python runtime.
         """
-        buf = self.buffers.get(track_id) if track_id is not None else None
-        ref = float(np.median(buf.roof_levels)) if buf is not None and buf.roof_levels else None
-        feats, mask, roof_med = self.flash.analyze_with_level(crop, ref_value=ref)
+        if self.legacy_flash is not None:
+            feats, mask = self.legacy_flash.analyze(crop)
+            roof_med = 0.0  # the rolling roof baseline is not used by the legacy features
+        else:
+            buf = self.buffers.get(track_id) if track_id is not None else None
+            ref = float(np.median(buf.roof_levels)) if buf is not None and buf.roof_levels else None
+            feats, mask, roof_med = self.flash.analyze_with_level(crop, ref_value=ref)
         grid = (cv2.resize(mask.astype(np.float32), (GRID, GRID), interpolation=cv2.INTER_AREA) > 0).astype(np.uint8)
         return feats, grid, roof_med
 

@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
@@ -20,7 +21,9 @@ from .flash_legacy import LegacyFlashAnalyzer
 from .flicker import NUM_GRID_FEATURES, TOP_FRACTION, flicker_grid, heatmap_from_window, mask_heatmap
 from .labels import CIVILIAN, VEHICLE_TYPES
 from .ov_runtime import StudentEmbedder, YoloDetector, compile_with_fallback
-from .tracking import Track, VehicleTracker
+
+if TYPE_CHECKING:  # ByteTrack pulls in ultralytics/PyTorch; the DL Streamer path does not need it
+    from .tracking import Track
 
 log = logging.getLogger(__name__)
 
@@ -163,6 +166,8 @@ class _BaseEdgeDetector:
         self.yolo = YoloDetector(cfg.models_dir / cfg.detector_model, cfg.detector_device, conf=cfg.det_conf)
         self.fps = 30.0
         self.frame_index = 0
+        from .tracking import VehicleTracker
+
         self.tracker = VehicleTracker()
         self.timings: dict[str, float] = {}
         self.track_debug: dict[int, dict] = {}
@@ -221,6 +226,8 @@ class _BaseEdgeDetector:
         """Reset all state for a new video."""
         self.fps = fps
         self.frame_index = 0
+        from .tracking import VehicleTracker
+
         self.tracker = VehicleTracker(frame_rate=fps, detect_every=self.cfg.detect_every, keep_s=max(1.0, self.cfg.buffer_ttl_s))
         self._lamp_cache = {}
 

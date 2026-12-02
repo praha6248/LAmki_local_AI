@@ -47,6 +47,10 @@ class JsonMetadataWriter:
         self._stream.write(line)
         self._first = False
 
+    def flush(self) -> None:
+        """Push buffered records to the target (for writers in short-lived hosts)."""
+        self._stream.flush()
+
     def close(self, summary: dict[str, Any] | None = None) -> None:
         """Finish the document, optionally appending a run summary."""
         if not self._lines:

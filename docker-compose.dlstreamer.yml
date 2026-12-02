@@ -1,7 +1,8 @@
-# Intel DL Streamer deployment (CPU / Intel iGPU VA-API zero-copy / Intel Core Ultra NPU)
-# Usage:
-#   docker compose -f docker-compose.dlstreamer.yml run --rm dlstreamer \
-#     data/video.mp4 --backend dlstreamer --zero-copy --no-display --json output/video.jsonl
+# Intel DL Streamer deployment (Intel iGPU VA-API decode + inference, Intel Core Ultra NPU)
+# Usage (from the repository root, video in data/):
+#   RENDER_GID=$(stat -c %g /dev/dri/renderD128) docker compose -f docker-compose.dlstreamer.yml \
+#     run --rm dlstreamer data/video.mp4 --no-display --json output/video.json
+# The entrypoint already selects --backend dlstreamer.
 services:
   dlstreamer:
     build:
@@ -10,9 +11,14 @@ services:
     image: lamki-dlstreamer:latest
     devices:
       - /dev/dri:/dev/dri       # Intel iGPU (VA-API decode/encode + OpenVINO GPU)
+      - /dev/accel:/dev/accel   # Intel NPU (remove on machines without one)
     group_add:
-      - video
-      - render
+      # Group ids are numeric on purpose: the host's render gid differs from the image's.
+      - "${RENDER_GID:?export RENDER_GID as the group id of /dev/dri/renderD128 (stat -c %g /dev/dri/renderD128)}"
+      - "${VIDEO_GID:-44}"
+    environment:
+      # OpenVINO compile cache on the host, so later runs skip GPU/NPU compilation.
+      EV_OV_CACHE: /app/models/cache/ov_dlstreamer
     volumes:
       - ./ev_pipeline:/app/ev_pipeline:ro
       - ./dlstreamer:/app/dlstreamer:ro

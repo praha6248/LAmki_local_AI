@@ -17,10 +17,10 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from ..edge import EMBED_DIM
 from ..labels import VEHICLE_TYPES
 
 INPUT_SIZE = 160
-EMBED_DIM = 128
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
 

@@ -33,14 +33,13 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFil
 
 _qt_plugin_env = os.environ.get("QT_QPA_PLATFORM_PLUGIN_PATH")
 import cv2  # noqa: E402
-import numpy as np  # noqa: E402
 if _qt_plugin_env is None:
     os.environ.pop("QT_QPA_PLATFORM_PLUGIN_PATH", None)
 
 from .report import (LIGHT_ACTIVE, LIGHT_INACTIVE, LIGHT_UNKNOWN, TYPE_NAMES,  # noqa: E402
                      AnalysisLog)
 
-from ev_pipeline.gui_backend import GuiPipeline  # noqa: E402
+from ev_pipeline.dlstreamer.gui import DlsGuiPipeline  # noqa: E402
 from ev_pipeline.ov_runtime import core  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -426,38 +425,16 @@ class Worker(QObject):
         self.pause_flag = False
 
     def _load(self, opts: dict) -> None:
-        """Compile the models once per device configuration and warm them up."""
+        """Prepare the DL Streamer pipeline (it runs as its own GStreamer process, locally or in Docker)."""
         key = (opts["det_device"], opts["app_device"], int(opts["detect_every_n"]))
         if self.pipeline is not None and key == self.key:
             return
-        self.status.emit("loading", "Ładowanie modeli OpenVINO…")
-        self.pipeline = GuiPipeline(ROOT / "models", key[0], key[1], key[2])
+        self.status.emit("loading", "Sprawdzanie DL Streamera…")
+        self.pipeline = DlsGuiPipeline(ROOT / "models", key[0], key[1], key[2])
         self.key = key
-        self._warmup()
-
-    def _warmup(self) -> None:
-        """Run every model a few times on dummy data, so the first video frames are not slow."""
-        det = self.pipeline.detector
-        rng = np.random.default_rng(0)
-        frame = rng.integers(0, 255, (720, 1280, 3), dtype=np.uint8)
-        crop = rng.integers(0, 255, (160, 200, 3), dtype=np.uint8)
-        steps = [
-            lambda: det.start_video(30.0),
-            lambda: [det.detect(frame) for _ in range(3)],
-            lambda: [det._embed([crop] * n) for n in (1, 2, 4, 8)],
-            lambda: det.temporal_req.infer({0: np.zeros((1, det.window, det.feat_dim), np.float32),
-                                            1: np.ones((1, det.window), np.float32)}),
-            lambda: det.lamp(crop) if getattr(det, "lamp", None) is not None else None,
-            lambda: det.start_video(30.0),
-        ]
-        for step in steps:
-            try:
-                step()
-            except Exception:  # noqa: BLE001 - warm-up is best effort only
-                pass
 
     def preload(self, opts: dict) -> None:
-        """Load and warm up the models when the app starts."""
+        """Check DL Streamer when the app starts."""
         try:
             self._load(opts)
             self.status.emit("ready", self.pipeline.info)
@@ -2419,6 +2396,7 @@ class MainWindow(QMainWindow):
         self.log = AnalysisLog(p, MODEL_NAME)
         self.log.outputs["status"] = "running"
         self.log.outputs["devices"] = f"{self.opts['det_device']} · {self.opts['app_device']}"
+        self.log.outputs["backend"] = "dlstreamer"
         self.history.append(self.log)
         self._refresh_recent()
         cap = cv2.VideoCapture(str(p))
