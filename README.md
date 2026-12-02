@@ -87,7 +87,7 @@ flowchart TD
         GVT --> GVC
     end
 
-    TCN["<b>TCN</b> <code>temporal_tcn_lab</code><br/>okno 16 próbek, 15 Hz, start po 8"]
+    TCN["<b>TCN</b> <code>temporal_tcn_lab</code><br/>okno 16 próbek, 15 Hz, start po 8<br/>wejście: embedding 128-D + 6 cech migania"]
     DEC["<b>Moduł decyzyjny</b> — histereza, okluzje<br/><code>EmbeddingTemporalDetector</code> / <code>TrackTemporalDecider</code>"]
     AND{"pojazd <b>AND</b> belka<br/>na tym samym śladzie"}
 
@@ -99,7 +99,7 @@ flowchart TD
     SRC --> GVD
     EMB --> TCN
     FLS --> TCN
-    LMP --> TCN
+    LMP -. "ramka belki po alarmie" .-> OUT1
     GVC --> TCN
     TCN --> DEC
     DEC --> AND
@@ -127,6 +127,54 @@ iGPU.
 4. W GUI ramka i nazwa typu pojazdu pojawiają się tylko przy aktywnym alarmie
    pojazdu i bieżącej ocenie co najmniej 0,85. Alarm świateł ma własny wiersz
    na osi czasu i działa także wtedy, gdy podgląd nie rysuje ramki.
+
+## Co jest używane teraz, a co jest eksperymentem
+
+Stan na 2 grudnia 2026. **Pogrubione nazwy** oznaczają rozwiązania nowatorskie
+w tym projekcie.
+
+**Domyślna ścieżka (CLI, aplikacja, DL Streamer):**
+
+| Element | Co robi | Używane |
+|---|---|---|
+| YOLO11n INT8 + ByteTrack | wykrycie i śledzenie pojazdów | tak |
+| **Student ResNet18-D + CBAM destylowany z DINOv2 na zepsutych cropach** | wygląd pojazdu z kiepskiej klatki drogowej; NPU | tak |
+| **Nadzór uwagi CBAM maską błysku** | strata spójności uwagi kieruje sieć na dach w treningu | tak (w wagach studenta) |
+| Cechy migania 6-D z adaptacyjnym progiem jasności (`flash_legacy.py`) | udział niebieskiego / czerwonego światła na dachu i grillu | tak |
+| TCN `tcn_lab` na oknie 16 próbek | typ pojazdu i światła z historii śladu | tak |
+| **Dwa niezależne alarmy (pojazd AND światła na tym samym śladzie)** | widać, którego warunku brakuje | tak |
+| Detektor lamp `lamp_int8` | rysuje ramkę belki dopiero po alarmie; **nie wpływa na decyzję** | tak, tylko wizualizacja |
+| **Backend DL Streamer zero-copy ze wspólnym modułem decyzyjnym** | ta sama logika w C++ / GStreamer, klatki w pamięci iGPU | opcja `--backend dlstreamer` |
+
+**Czy model naprawdę wykrywa migające światło?** Częściowo. `tcn_lab` dostaje
+cechy migania, ale bliźniaki z Blendera i Omniverse pokazały, że w praktyce
+decyduje głównie wygląd pojazdu: na tej samej karetce alarmuje tak samo bez
+sygnału, ze słabym i z mocnym błyskiem (73 % klatek), a na 12 z 14 realnych
+klipów ze zgaszonymi lampami daje fałszywy alarm. Na skrzyżowaniach ze zwykłym
+ruchem fałszywych alarmów nie ma (0/12), bo zwykłe auta nie wyglądają jak
+pojazdy uprzywilejowane.
+
+**Eksperymenty (kod na `main`, modele poza domyślną ścieżką):**
+
+| Element | Wynik | Dlaczego nie domyślnie |
+|---|---|---|
+| **Siatka migotania bez progu** (`flicker.py`): 2×8 komórek dachu, bieżąca i poprzednia klatka, energia 1–5 Hz | reaguje na sam błysk: 0 % alarmów bez sygnału, 78 % przy mocnym | razem z `tcn2d` niższy recall na realnym teście |
+| **Dwustrumieniowy `tcn2d`**: strumień światła widzi tylko zmiany w czasie, z pasmem DFT 1–5 Hz | jw. | recall 37–57 % zamiast 73 % |
+| **Decyzja złożona** (`tcn_lab+tcn2d_X`, `min_light_prob`): typ z jednego modelu, światło z drugiego | bramka 0,6: fałszywe alarmy na zgaszonych 7/14 zamiast 12/14 | recall 50 % zamiast 73 % |
+| **Pary z realnych nagrań** (`paired_aug.py`): dorysowany / usunięty kogut na prawdziwych wozach | używane w treningu kandydatów | żaden kandydat nie przebił `tcn_lab` na realnym teście |
+| **Cyfrowe bliźniaki z warstw lamp** (Blender, Omniverse) | wykryły skrót wyglądowy; test regresji | rola diagnostyczna |
+| `tcn_v6`: trening z realnymi klipami ze zgaszonymi lampami | fałszywe alarmy na odłożonych zgaszonych 4/7 zamiast 6/7 | recall 50 % zamiast 73 % |
+| **Przekazanie śladu przy zmianie ID** (`handover_iou`) | alarm nie znika, gdy ByteTrack nada pojazdowi nowe ID | w ocenie |
+
+**Jak ograniczyć fałszywe alarmy na zgaszonych lampach** (kolejność wg szans):
+
+1. Więcej realnych klipów pojazdów uprzywilejowanych ze zgaszonymi lampami
+   (dziś 14) i etykiety świateł na poziomie okna, nie całego klipu.
+2. Bramka na sygnał migotania: alarm tylko przy energii 1–5 Hz na dachu
+   (`min_light_prob` z modelem `tcn2d`). Działa, ale kosztem recall, dopóki
+   strumień światła nie generalizuje lepiej.
+3. Bliźniaki jako test regresji przy każdej zmianie modelu: alarm na wersji bez
+   sygnału oznacza, że model patrzy na wygląd.
 
 ## Modele
 
@@ -201,7 +249,16 @@ czyli do formatu używanego w pipeline.
 
 ## Wyniki walidacji
 
-...
+Realny test (klipy nieużyte w treningu ani strojeniu), `tcn_lab`, próg 0,45:
+
+| Miara | Wynik |
+|---|---|
+| wykryte klipy z włączonymi światłami | 73 % (22/30) |
+| fałszywe alarmy na skrzyżowaniach | 0/12 |
+| fałszywe alarmy na pojazdach ze zgaszonymi lampami (test) | 1/2 |
+| fałszywe alarmy na 14 dodatkowych realnych klipach ze zgaszonymi lampami | 12/14 |
+| mediana czasu do alarmu | 1,5 s |
+| ramka w miejscu pojazdu (IoU ≥ 0,3, klatki z adnotacją) | 39 % |
 
 ## Zbiór danych
 
