@@ -1634,7 +1634,7 @@ class MainWindow(QMainWindow):
         self.resize(1440, 900)
         self.devs = list(core().available_devices)
         default_dev = "GPU" if any(d.startswith("GPU") for d in self.devs) else "CPU"
-        self.opts = {"det_device": default_dev, "app_device": default_dev, "detect_every_n": 1, "write_video": True}
+        self.opts = {"det_device": "CPU", "app_device": default_dev, "detect_every_n": 1, "write_video": True}
         self.history: list[AnalysisLog] = load_history()
         self.log: AnalysisLog | None = None
         self.result_log: AnalysisLog | None = None

@@ -346,7 +346,7 @@ def test_default_pipeline_matches_python_backend_features(sample_video: Path, al
     assert '"hsv_flash":true' in gst and '"embed_device":"NPU"' in gst
     assert "gvafpscounter" in gst
     assert 'format=BGRx"' in gst and 'format=BGR"' not in gst
-    assert "threshold=0.30" in detect and '"threshold":0.4' in gst and '"flicker_gate":0.03' in gst
+    assert "threshold=0.30" in detect and '"threshold":0.34' in gst and '"flicker_gate":0.03' in gst
     cfg.det_conf, cfg.threshold = 0.5, 0.6
     tuned = build_gst_pipeline(cfg)
     assert "threshold=0.50" in tuned and '"threshold":0.6' in tuned
@@ -360,7 +360,8 @@ def test_device_priority_falls_back_to_available(monkeypatch):
     """A device list picks the first device OpenVINO can see, like compile_with_fallback."""
     monkeypatch.setattr(dls_pipeline, "_available_devices", lambda: ("CPU", "GPU.0"))
     assert dls_pipeline._primary_device("NPU,GPU,CPU") == "GPU"
-    assert dls_pipeline._primary_device("NPU") == "CPU"
+    assert dls_pipeline._primary_device("NPU,CPU") == "CPU"
+    assert dls_pipeline._primary_device("GPU") == "GPU"
 
 
 def test_json_document_is_assembled_from_gvapython_lines(sample_video: Path, tmp_path: Path):

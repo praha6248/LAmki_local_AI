@@ -35,7 +35,7 @@ from ..variants import EdgeConfig
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 DLS_DET_CONF = 0.30
-DLS_THRESHOLD = 0.40
+DLS_THRESHOLD = 0.34
 VIDEOCONVERT = "videoconvert n-threads=0"
 DLS_FLICKER_GATE = 0.03
 
@@ -106,10 +106,15 @@ def _primary_device(spec: str) -> str:
     """Pick the first device of a ``"NPU,GPU,CPU"`` priority list that OpenVINO can see.
 
     Mirrors :func:`ev_pipeline.ov_runtime.compile_with_fallback`, so both backends
-    place the models on the same hardware. Falls back to ``CPU``.
+    place the models on the same hardware. Falls back to ``CPU``. A single device
+    (as the app passes it, chosen from the visible ones) is used as is, without
+    the slow OpenVINO device enumeration.
     """
+    devices = [d.strip() for d in spec.split(",") if d.strip()]
+    if len(devices) == 1:
+        return devices[0]
     available = _available_devices()
-    for dev in (d.strip() for d in spec.split(",") if d.strip()):
+    for dev in devices:
         if dev in available or any(a.startswith(dev) for a in available):
             return dev
     return "CPU"
@@ -353,7 +358,7 @@ def run_dlstreamer_pipeline(cfg: DlStreamerConfig) -> int:
     if not str(cfg.input_source).startswith(("rtsp://", "rtsps://", "http://", "https://")):
         if not Path(cfg.input_source).is_file():
             raise FileNotFoundError(f"Input video not found: {cfg.input_source}")
-    if not dlstreamer_available():
+    if not shutil.which("gst-launch-1.0"):
         raise RuntimeError(
             "Intel DL Streamer GStreamer plugins ('gvadetect') are not installed in this environment. "
             "Run inside 'docker compose -f docker-compose.dlstreamer.yml', use '--print-gst-pipeline' "
