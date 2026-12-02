@@ -182,6 +182,7 @@ pojazdy uprzywilejowane.
 | **Dwustrumieniowy `tcn2d`**: strumień światła widzi tylko zmiany w czasie, z pasmem DFT 1–5 Hz | jw. | recall 37–57 % zamiast 73 % |
 | **Decyzja złożona z bramką światła** (`tcn_lab+tcn2d_X`, `min_light_prob`): typ z `tcn_lab`, błysk potwierdza model światła | z `tcn2d_v2band`: fałszywe alarmy na zgaszonych 7/14 zamiast 12/14; z `tcn2d_v6band` (trening z realnymi zgaszonymi): 4/7 zamiast 6/7 na odłożonych klipach | recall 50 % zamiast 73 % (z `tcn2d_v2band` i z `tcn2d_v6band`, bramka 0,6) |
 | **Pary z realnych nagrań** (`paired_aug.py`): dorysowany / usunięty kogut na prawdziwych wozach | używane w treningu kandydatów | żaden kandydat nie przebił `tcn_lab` na realnym teście |
+| **Bramka migotania bez uczenia** (`min_flicker`, `flicker_stat="intra"`): alarm wymaga zmiany koloru koguta między kolejnymi klatkami wideo w komórkach dachu | na danych strojenia zgaszone 1/7 zamiast 6/7 bez straty recall; na teście zgaszone 5/7 zamiast 6/7 (klatki z alarmem 13 % zamiast 52 %), bliźniaki bez sygnału 0 % | recall na teście 53 % zamiast 80 %: próg dobrany na walidacji nie przenosi się na część prawdziwych kogutów |
 | `tcn_v6`: trening z realnymi klipami ze zgaszonymi lampami | fałszywe alarmy na odłożonych zgaszonych 4/7 zamiast 6/7 | recall 50 % zamiast 73 % |
 
 **Jak ograniczyć fałszywe alarmy na zgaszonych lampach** (kolejność wg szans):
@@ -284,16 +285,20 @@ czyli do formatu używanego w pipeline.
 
 ## Wyniki walidacji
 
-Realny test (klipy nieużyte w treningu ani strojeniu), `tcn_lab`, próg 0,45:
+Realny test (klipy nieużyte w treningu ani strojeniu), domyślna konfiguracja
+`tcn_lab` (próg 0,45, `min_updates` 4, przekazanie śladu przy zmianie ID):
 
 | Miara | Wynik |
 |---|---|
-| wykryte klipy z włączonymi światłami | 73 % (22/30) |
-| fałszywe alarmy na skrzyżowaniach | 0/12 |
+| wykryte klipy z włączonymi światłami | 80 % (24/30) |
+| fałszywe alarmy na skrzyżowaniach | 0/12 (jedno zdarzenie krótsze niż 3 klatki) |
 | fałszywe alarmy na pojazdach ze zgaszonymi lampami (test) | 1/2 |
-| fałszywe alarmy na 14 dodatkowych realnych klipach ze zgaszonymi lampami | 12/14 |
+| fałszywe alarmy na 7 odłożonych realnych klipach ze zgaszonymi lampami | 6/7 |
 | mediana czasu do alarmu | 1,5 s |
-| ramka w miejscu pojazdu (IoU ≥ 0,3, klatki z adnotacją) | 39 % |
+| ramka w miejscu pojazdu (IoU ≥ 0,3, klatki z adnotacją) | 40 % |
+
+Wyniki kandydatów w nocnych raportach porównywano z `tcn_lab` przy
+`min_updates` 6 i bez przekazania śladu (recall 73 %).
 
 ## Zbiór danych
 

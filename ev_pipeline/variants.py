@@ -18,7 +18,7 @@ from .detection import Detection, FlickerHeatmap, clip_box
 from .edge import WINDOW
 from .flash import NUM_EXTENDED_FLASH_FEATURES, NUM_FLASH_FEATURES, FlashAnalyzer
 from .flash_legacy import LegacyFlashAnalyzer
-from .flicker import NUM_GRID_FEATURES, TOP_FRACTION, flicker_grid, heatmap_from_window, mask_heatmap
+from .flicker import NUM_GRID_FEATURES, TOP_FRACTION, flicker_grid, flicker_stats, heatmap_from_window, mask_heatmap
 from .labels import CIVILIAN, VEHICLE_TYPES
 from .ov_runtime import StudentEmbedder, YoloDetector, compile_with_fallback
 
@@ -116,8 +116,12 @@ class EdgeConfig:
     min_type_prob: float = 0.0
     min_light_prob: float = 0.0
     light_temporal: str | None = None
-    buffer_ttl_s: float = 1.0
-    handover_iou: float = 0.3
+    buffer_ttl_s: float = 1.0  # keep track buffers alive across short ByteTrack occlusions
+    # Training-free flash gate: the alarm also needs 1-5 Hz flicker of the roof grid (ev_pipeline.flicker.flicker_stats).
+    min_flicker: float = 0.0       # 0 disables the gate
+    flicker_stat: str = "intra"   # mean chroma change frame-to-frame per roof cell (best separation on real valid)
+    flicker_debug: bool = False    # compute the flicker statistics even with the gate off (tuning)
+    handover_iou: float = 0.3  # a new track id overlapping a recently lost one takes over its buffer and alarm (0 disables)
 
 
 
@@ -147,6 +151,7 @@ class _TrackBuffer:
     vehicle_type: int = CIVILIAN
     p_emergency: float = 0.0
     p_light: float = 0.0
+    flicker: dict = field(default_factory=dict)
     assessed: bool = False
     updates: int = 0
     last_seen: int = 0
@@ -314,6 +319,7 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
         self.flash = FlashAnalyzer(extended=extended)
         self.legacy_flash = None if extended or self.use_grid else LegacyFlashAnalyzer()
         self.light_head = self._load_light_head(light_temporal) if light_temporal else None
+        self._need_flicker = cfg.min_flicker > 0 or cfg.flicker_debug
         self._prev_frame: np.ndarray | None = None
         self.pool = ThreadPoolExecutor(max_workers=4)
         self.buffers: dict[int, _TrackBuffer] = {}
@@ -356,6 +362,8 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
         """Update each alarm from its own evidence."""
         ready_to_alarm = buf.updates >= self.cfg.min_updates
         gated = buf.p_emergency >= self.cfg.min_type_prob and buf.p_light >= self.cfg.min_light_prob
+        if self.cfg.min_flicker > 0:
+            gated = gated and buf.flicker.get(self.cfg.flicker_stat, 0.0) >= self.cfg.min_flicker
         gated_score = buf.score if gated else 0.0
         self._hysteresis(buf.combined, gated_score, self.cfg.threshold, ready_to_alarm)
         self._hysteresis(buf.emergency, buf.p_emergency, self.cfg.emergency_threshold, True)
@@ -488,7 +496,7 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
             self.timings["type"] = time.perf_counter() - t_e0
             flash = flash_future.result()
             grids = None
-            if self.use_grid or (self.light_head is not None and self.light_head.use_grid):
+            if self.use_grid or self._need_flicker or (self.light_head is not None and self.light_head.use_grid):
                 grids = [flicker_grid(frame, prev_frame, t.box) for t in tracks]
             if self.use_grid:
                 flash = [(np.concatenate([f, g]), grid, rm) for (f, grid, rm), g in zip(flash, grids)]
@@ -514,6 +522,8 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
                 buf.flash.append(grid)
                 if self.use_grid:
                     buf.grids.append(f[-NUM_GRID_FEATURES:])
+                elif self._need_flicker:
+                    buf.grids.append(grids[k])
                 buf.trace.append(float(f[:3].sum()))
                 if sum(buf.masks) >= self.min_samples:
                     ready.append(t.track_id)
@@ -544,6 +554,8 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
                     buf.assessed = True
                     buf.updates += 1
                     buf.score = buf.p_emergency * buf.p_light
+                    if self._need_flicker:
+                        buf.flicker = flicker_stats(np.stack(buf.grids), self.cfg.sample_fps)
                     em = pt[i].copy()
                     em[CIVILIAN] = -1
                     buf.vehicle_type = int(em.argmax())
@@ -562,6 +574,7 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
                     "emergency_prob": buf.p_emergency, "light_prob": buf.p_light, "updates": buf.updates,
                     "emergency_vehicle_detected": buf.emergency.active,
                     "warning_lights_detected": buf.warning_lights.active,
+                    "flicker": buf.flicker,
                 }
             if buf is None or not buf.combined.active:
                 continue
