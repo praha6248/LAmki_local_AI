@@ -25,6 +25,10 @@ Stage ``assemble``: tracks are labelled and cut into windows.
   truck seen from the side shows no beacon. CARLA train and valid clips
   go to the ``train`` split only (source ``carla``); CARLA test clips stay out
   for ``training/evaluate_carla.py``, and model selection stays on real valid.
+* Further synthetic sets in the CARLA format (e.g. the Blender close-ups with
+  pixel-identical lights-on / lights-off twins) can be added with
+  ``--synthetic-extra ROOT:TRACKS:FEATURES[:WEIGHT]``; they are labelled and
+  split exactly like CARLA and use the same ``carla`` source id.
 """
 
 from __future__ import annotations
@@ -389,15 +393,20 @@ def add_paired(args: argparse.Namespace, add) -> None:
                 add("train", x, m, vt, yl, args.paired_weight, "paired_aug", meta["id"], pair_key(meta["id"], tid, f1))
 
 
-def add_carla(args: argparse.Namespace, add) -> None:
-    """Add windows of the CARLA train / valid clips to the ``train`` split."""
-    for feat_file in sorted(args.carla_features.glob("*.npz")):
-        meta = json.loads((args.carla_tracks / f"{feat_file.stem}.json").read_text())
+def add_carla(args: argparse.Namespace, add, root: Path | None = None, tracks: Path | None = None,
+              features: Path | None = None, weight: float | None = None) -> None:
+    """Add windows of the train / valid clips of a CARLA-format set (default: the CARLA one) to the ``train`` split."""
+    root = root or args.carla_root
+    tracks = tracks or args.carla_tracks
+    features = features or args.carla_features
+    weight = args.carla_weight if weight is None else weight
+    for feat_file in sorted(features.glob("*.npz")):
+        meta = json.loads((tracks / f"{feat_file.stem}.json").read_text())
         if meta["split"] not in ("train", "valid"):
             continue
         z = np.load(feat_file)
         step = int(z["step"])
-        labelled = label_carla(meta, args.carla_root)
+        labelled = label_carla(meta, root)
         for tid in np.unique(z["ids"]):
             if int(tid) not in labelled:
                 continue
@@ -408,7 +417,7 @@ def add_carla(args: argparse.Namespace, add) -> None:
             stride = args.em_stride if vt != CIVILIAN else args.civ_stride
             for x, m, f0, f1 in windows_for_track(tr, step, stride, args.min_valid, args.window):
                 yl = 0 if vt == CIVILIAN else carla_window_light(lights, f0, f1)
-                add("train", x, m, vt, yl, args.carla_weight, "carla", meta["id"])
+                add("train", x, m, vt, yl, weight, "carla", meta["id"])
 
 
 def windows_for_track(tr: dict, step: int, stride: int, min_valid: int, window: int = WINDOW, origin: int | None = None):
@@ -497,6 +506,9 @@ def assemble(args: argparse.Namespace) -> None:
 
     if args.carla_features:
         add_carla(args, add)
+    for spec in args.synthetic_extra:
+        parts = spec.split(":")
+        add_carla(args, add, Path(parts[0]), Path(parts[1]), Path(parts[2]), float(parts[3]) if len(parts) > 3 else None)
     if args.paired_features:
         add_paired(args, add)
     if args.stills:
@@ -586,6 +598,8 @@ def main() -> None:
     parser.add_argument("--carla-tracks", type=Path, help="track files of training/extract_tracks.py --carla")
     parser.add_argument("--carla-features", type=Path, help="features of the CARLA tracks (stage extract)")
     parser.add_argument("--carla-weight", type=float, default=1.0, help="sample weight of CARLA windows")
+    parser.add_argument("--synthetic-extra", nargs="+", default=[], metavar="ROOT:TRACKS:FEATURES[:WEIGHT]",
+                        help="more CARLA-format sets (e.g. Blender twins) added like CARLA to train")
     parser.add_argument("--paired-features", type=Path, help="output of training/paired_aug.py (train split only)")
     parser.add_argument("--paired-weight", type=float, default=1.0, help="sample weight of paired_aug windows")
     args = parser.parse_args()
