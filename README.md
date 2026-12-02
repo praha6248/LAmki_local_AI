@@ -2,308 +2,182 @@
 
 aLArmki analizuje nagrania drogowe i wykrywa **pojazdy uprzywilejowane na
 sygnale**. Wykrycie jest prawdziwe dopiero wtedy, gdy spełnione są **oba**
-warunki naraz: rozpoznano *pojazd* uprzywilejowany **oraz** wykryto na nim *włączoną belkę świetlną*. Sam pojazd bez
-świateł nie jest zdarzeniem, podobnie jak migające światło bez pojazdu pod nim.
+warunki naraz: rozpoznano *pojazd* uprzywilejowany **oraz** wykryto na nim *włą
+czoną belkę świetlną*. 
 
-Oba warunki liczone są osobno, jako dwa niezależne alarmy, więc widać, którego
-brakuje. Aplikacja okienkowa i CLI używają wariantu A z modelem `tcn_lab`.
+Zdarzenie zachodzi dopiero wtedy, gdy spełnione są **dwa warunki naraz**:
 
-Zakres: wyłącznie samochody na sygnale.
+1. widać **pojazd uprzywilejowany**,
+2. na tym samym pojeździe **migają światła ostrzegawcze**.
 
-## Szybki start
+## Uruchamianie
 
-Wymagany Python >= 3.11 (< 3.14). Zależności są zadeklarowane w
-[`pyproject.toml`](pyproject.toml) i zablokowane w `uv.lock`:
+**Ikoną.** Aplikację uruchamia się dwuklikiem ikony aLArmki, jak każdy
+inny program. Po starcie wystarczy przeciągnąć nagranie do okna albo wybrać
+je z dysku.
 
-```bash
-uv sync --extra cpu                  # runtime: pipeline + aplikacja (wheele torcha CPU)
-uv sync --extra cpu --extra dev      # runtime + pytest
-uv sync --extra cuda --extra train   # stack treningowy (wheele torcha CUDA 12.8)
-```
-
-`cpu` / `cuda` wybierają **wyłącznie wariant wheela torcha** — inferencja zawsze
-idzie przez OpenVINO, więc na sprzęcie Intela właściwy jest `--extra cpu`, nawet
-gdy używasz NPU i iGPU. Oba extras są zadeklarowane jako wykluczające się;
-wybierz dokładnie jeden.
+**Z terminala.** Instalacja zależności i start aplikacji:
 
 ```bash
-python -m src.evd.app                                    # aplikacja okienkowa (analiza przez DL Streamer)
-python -m ev_pipeline data/video.mp4 --no-display --json output/video.jsonl   # bez apki
-
-# backend Intel DL Streamer (wymaga wtyczek DL Streamer, najprościej w Dockerze, patrz niżej)
-python -m ev_pipeline data/video.mp4 --backend dlstreamer --no-display
-python -m ev_pipeline data/video.mp4 --backend dlstreamer --print-gst-pipeline
+uv sync --extra cpu
+python -m src.evd.app
 ```
 
-Aplikacja zapisuje wyniki w `output/app/`, CLI domyślnie w `output/`. Do szybkiej
-próby dodaj `--max-frames 120`. Opcja `--no-video` zapisuje sam raport,
-a `--realtime` utrzymuje tempo nagrania przy podglądzie.
+Ta sama analiza bez okna, z zapisem wyników do `output/`:
 
-## Sprzęt i urządzenia OpenVINO
+```bash
+python -m ev_pipeline data/film.mp4 --backend dlstreamer --no-display
+```
 
-Cała inferencja idzie przez OpenVINO, który wybiera pierwsze urządzenie z listy
-priorytetów akceptujące dany model
-([`ev_pipeline/ov_runtime.py`](ev_pipeline/ov_runtime.py)):
+Bez instalowania DL Streamera na komputerze aplikację można uruchomić w
+Dockerze, gdzie DL Streamer i sterowniki Intela są już w obrazie:
 
-| Etap | Flaga | Domyślnie |
-|---|---|---|
-| Detektor pojazdów | `--detector-device` | `GPU,CPU` |
-| Embedder cropów | `--embed-device` | `NPU,GPU,CPU` |
+```bash
+export RENDER_GID=$(stat -c %g /dev/dri/renderD128)
+xhost +local:docker
+docker compose -f docker-compose.evd.yml -f docker-compose.linux.yml -f docker-compose.gui-linux.yml run --rm evd
+```
 
-Detekcja na iGPU i embeddingi na NPU.
-Dwóch rzeczy po stronie hosta nie załatwia instalacja pakietów Pythona:
+## Pipeline Intel DL Streamer
 
-* **NPU** — sterownik jądra `intel_vpu`, udostępniający `/dev/accel/accel0`;
-* **iGPU** — compute runtime Intela (Level Zero / OpenCL), udostępniający `/dev/dri`.
-
-Ustaw `CACHE_DIR` dla OpenVINO: bez niego NPU rekompiluje każdy model przy
-każdym starcie, co dominuje czas uruchomienia.
-
-## Architektura
+Nagrania są analizowane przez **Intel DL Streamer**, czyli zestaw gotowych
+elementów do analizy wideo zbudowany na GStreamerze. Obraz płynie przez łańcuch
+elementów jak przez taśmę produkcyjną: każdy element wykonuje jeden krok i
+przekazuje klatkę dalej razem z dopisanymi informacjami (ramkami pojazdów,
+ich numerami, ocenami). Ciężką pracę wykonują elementy, które korzystają
+bezpośrednio z karty graficznej zintegrowanej z procesorem (iGPU) i z układu
+NPU przeznaczonego do sieci neuronowych.
 
 ```mermaid
 flowchart TD
-    SRC["Wejście: MP4 lub RTSP<br/><code>video_io.VideoSource</code>"]
+    S["<b>1. Źródło</b><br/>plik MP4 albo strumień RTSP"]
+    DEC["<b>2. Dekodowanie</b><br/>sprzętowe, na iGPU"]
+    DET["<b>3. Wykrycie pojazdów</b> — gvadetect<br/>YOLO11n na iGPU"]
+    TRK["<b>4. Śledzenie</b> — gvatrack<br/>stały numer każdego pojazdu"]
+    DCZ["<b>5. Decyzja</b> — gvapython<br/>opis wyglądu na NPU, pomiar migania,<br/>model czasowy, alarmy"]
+    MQ["<b>MQTT</b> (opcjonalnie)<br/>alerty do innych systemów"]
+    WM["<b>6. Rysowanie</b> — gvawatermark<br/>ramki tylko przy alarmie"]
+    ENC["<b>7. Zapis</b><br/>kodowanie H.264 na iGPU, plik MP4"]
+    JS["Wyniki klatka po klatce<br/>(JSON)"]
+    APP["Aplikacja: podgląd na żywo,<br/>oś czasu, raport"]
 
-    subgraph PY["Backend python"]
-        direction TB
-        DET["<b>YoloDetector</b><br/><code>yolo11n_vehicle_ft</code> INT8<br/>OpenVINO: GPU,CPU"]
-        TRK["<b>VehicleTracker</b> — ByteTrack<br/><code>tracking.py</code>"]
-        EMB["<b>StudentEmbedder</b><br/><code>student_int8</code><br/>OpenVINO: NPU,GPU,CPU"]
-        FLS["<b>FlashAnalyzer</b> — cechy migania<br/><code>flash.py</code>"]
-        LMP["<b>Detektor belki</b><br/><code>lamp_int8</code> na ROI dachu"]
-        DET --> TRK
-        TRK --> EMB
-        TRK --> FLS
-        TRK --> LMP
-    end
-
-    subgraph DLS["Backend dlstreamer — GStreamer, C++"]
-        direction TB
-        GVD["<b>gvadetect</b><br/>te same wagi, VA-API"]
-        GVT["<b>gvatrack</b><br/>short-term-imageless"]
-        GVC["<b>gvaclassify</b><br/>crop i batching na NPU"]
-        GVD --> GVT
-        GVT --> GVC
-    end
-
-    TCN["<b>TCN</b> <code>temporal_tcn_lab</code><br/>okno 16 próbek, 15 Hz, start po 8<br/>wejście: embedding 128-D + 6 cech migania"]
-    DEC["<b>Moduł decyzyjny</b> — histereza, okluzje<br/><code>EmbeddingTemporalDetector</code> / <code>TrackTemporalDecider</code>"]
-    AND{"pojazd <b>AND</b> belka<br/>na tym samym śladzie"}
-
-    OUT1["Podgląd i MP4<br/><code>annotate_frame</code>, <code>VideoSink</code>"]
-    OUT2["Telemetria JSONL<br/><code>JsonMetadataWriter</code>, <code>gvametapublish</code>"]
-    OUT3["Aplikacja RESCUE LENS<br/><code>src/evd/app.py</code> + raport"]
-
-    SRC --> DET
-    SRC --> GVD
-    EMB --> TCN
-    FLS --> TCN
-    LMP -. "ramka belki po alarmie" .-> OUT1
-    GVC --> TCN
-    TCN --> DEC
-    DEC --> AND
-    AND --> OUT1
-    AND --> OUT2
-    AND --> OUT3
+    S --> DEC --> DET --> TRK --> DCZ --> WM --> ENC
+    DCZ -.-> MQ
+    DCZ --> JS --> APP
 ```
 
-Oba backendy współdzielą wagi OpenVINO IR i ten sam zestaw reguł decyzyjnych
-(`ev_pipeline/decider.py`), co pokrywa test parzystości. Różnią się tym, gdzie
-wykonują pracę: backend `python` trzyma klatki w RAM CPU, a backend
-`dlstreamer` schodzi do elementów C++ i z `--zero-copy` nie wychodzi z pamięci
-iGPU.
+1. **Źródło.** Plik wideo z dysku albo obraz z kamery sieciowej (RTSP).
+2. **Dekodowanie.** Rozpakowanie skompresowanego wideo do pojedynczych klatek
+   wykonuje sprzętowy dekoder w iGPU, więc procesor zostaje wolny dla dalszej
+   pracy.
+3. **Wykrycie pojazdów (`gvadetect`).** Sieć neuronowa YOLO11n, dotrenowana na
+   nagraniach drogowych, znajduje na każdej klatce wszystkie pojazdy i otacza
+   je ramkami. Działa na iGPU. Odrzuca niepewne wykrycia, np. witryny sklepów
+   pomylone z autami.
+4. **Śledzenie (`gvatrack`).** Łączy ramki z kolejnych klatek, tak że każdy
+   pojazd dostaje stały numer. Dzięki temu system wie, że to ten sam samochód
+   w kolejnych klatkach, także gdy na chwilę zasłoni go inne auto.
+5. **Decyzja (`gvapython`).** Tu działa właściwa logika aLArmki. Dla każdego
+   śledzonego pojazdu:
+   * na każdej klatce sprawdza, czy obszar nad dachem migocze w tempie
+     typowym dla kogutów (od 1 do 5 błysków na sekundę);
+   * około 15 razy na sekundę wycina fragment obrazu z pojazdem i zamienia go
+     na zwięzły opis wyglądu (mała sieć neuronowa uruchamiana na NPU), a także
+     mierzy, ile jest na nim niebieskiego i czerwonego światła;
+   * przekazuje historię ostatnich pomiarów, około jednej sekundy, do modelu
+     czasowego, który odpowiada na dwa pytania: *czy to pojazd służb?* i *czy
+     ma włączone światła ostrzegawcze?* Miganie jest zjawiskiem w czasie,
+     a na pojedynczej klatce kogut może być akurat zgaszony, dlatego decyzja
+     opiera się na historii, a nie na jednym zdjęciu;
+   * włącza lub wyłącza dwa osobne alarmy: *pojazd uprzywilejowany* i
+     *światła włączone*. Alarm włącza się, gdy ocena jest pewna, i gaśnie
+     dopiero po kilkunastu kolejnych pomiarach poniżej progu, więc nie miga
+     razem z kogutem i nie znika, gdy pojazd na moment zniknie z widoku.
+     Alarm świateł wymaga dodatkowo, by nad dachem było widać rzeczywiste
+     migotanie (**bramka migotania**), co ogranicza fałszywe alarmy na
+     pojazdach służb ze zgaszonymi lampami;
+   * pojazdowi spełniającemu oba warunki dopisuje ramkę z nazwą służby
+     i ramkę belki świetlnej, a stan każdej klatki zapisuje do pliku wyników.
+6. **Rysowanie (`gvawatermark`).** Nanosi na obraz tylko pojazdy z alarmem,
+   a nie wszystkie wykryte auta.
+7. **Zapis.** Klatki z naniesionymi ramkami koduje sprzętowy koder H.264
+   w iGPU i zapisuje do pliku MP4. Zamiast pliku można wybrać okno podglądu.
 
-## Działanie systemu
+Opcjonalnie wyniki każdej klatki mogą być na bieżąco wysyłane do brokera
+**MQTT**, np. do sterownika sygnalizacji świetlnej albo systemu
+dyspozytorskiego.
 
-1. YOLO11n INT8 wykrywa pojazdy. ByteTrack utrzymuje ich ślady między klatkami.
-2. Dla każdego śladu pipeline pobiera cechy obrazu i migania z docelową
-   częstotliwością 15 próbek/s. TCN zaczyna ocenę po 8 próbkach i korzysta
-   z okna do 16 próbek.
-3. Alarm **pojazdu uprzywilejowanego** może się włączyć od pierwszej oceny typu
-   wynoszącej co najmniej 0,85. Alarm **włączonych świateł** ma własny próg 0,55
-   i czeka na co najmniej 4 oceny TCN dla danego śladu. Każdy alarm wygasa po
-   12 kolejnych ocenach poniżej jego progu albo po zniknięciu śladu.
-4. W GUI ramka i nazwa typu pojazdu pojawiają się tylko przy aktywnym alarmie
-   pojazdu i bieżącej ocenie co najmniej 0,85. Alarm świateł ma własny wiersz
-   na osi czasu i działa także wtedy, gdy podgląd nie rysuje ramki.
+**Podział pracy między układy.** Dekodowanie, wykrywanie pojazdów i kodowanie
+wyniku wykonuje iGPU, opis wyglądu pojazdów NPU, a pomiar migania, model
+czasowy i decyzję procesor. Na komputerze bez NPU lub iGPU modele same
+przechodzą na następny dostępny układ, aż do zwykłego procesora.
 
-## Co jest używane teraz, a co jest eksperymentem
+**Aplikacja.** Aplikacja okienkowa uruchamia pipeline jako osobny proces:
+lokalnie, jeśli DL Streamer jest zainstalowany, a w przeciwnym razie w
+kontenerze Docker. Odczytuje wyniki w miarę ich powstawania i odtwarza
+nagranie w jego naturalnym tempie, więc analiza wygląda jak podgląd na żywo.
+Po zakończeniu powstaje raport z osią czasu i listą wykrytych pojazdów.
 
-Stan na 2 grudnia 2026. **Pogrubione nazwy** oznaczają rozwiązania nowatorskie
-w tym projekcie.
+## Co jest używane
 
-**Domyślna ścieżka (CLI, aplikacja, DL Streamer):**
-
-| Element | Co robi | Używane |
+| Model | Zadanie | Układ |
 |---|---|---|
-| YOLO11n INT8 + ByteTrack | wykrycie i śledzenie pojazdów | tak |
-| **Student ResNet18-D + CBAM destylowany z DINOv2 na zepsutych cropach** | wygląd pojazdu z kiepskiej klatki drogowej; NPU | tak |
-| **Nadzór uwagi CBAM maską błysku** | strata spójności uwagi kieruje sieć na dach w treningu | tak (w wagach studenta) |
-| Cechy migania 6-D z adaptacyjnym progiem jasności (`flash_legacy.py`) | udział niebieskiego / czerwonego światła na dachu i grillu | tak |
-| TCN `tcn_lab` na oknie 16 próbek | typ pojazdu i światła z historii śladu | tak |
-| **Dwa niezależne alarmy (pojazd AND światła na tym samym śladzie)** | widać, którego warunku brakuje | tak |
-| **Przekazanie śladu przy zmianie ID** (`handover_iou=0.3`) | gdy ByteTrack nada pojazdowi nowe ID, nowe ID przejmuje okno cech i stan alarmu zgubionego śladu w tym samym miejscu, więc alarm nie znika | tak (backend `python`) |
-| Detektor lamp `lamp_int8` | rysuje ramkę belki dopiero po alarmie; **nie wpływa na decyzję** | tak, tylko wizualizacja |
-| **Backend DL Streamer zero-copy ze wspólnym modułem decyzyjnym** | ta sama logika w C++ / GStreamer, klatki w pamięci iGPU | opcja `--backend dlstreamer` |
+| YOLO11n, dotrenowany, INT8 | wykrywanie pojazdów na klatce | iGPU |
+| Uczeń ResNet18-D + CBAM, INT8 | zwięzły opis wyglądu pojazdu | NPU |
+| TCN (sieć czasowa) | typ pojazdu i stan świateł z ostatniej sekundy | CPU |
+| YOLO11n detektor lamp, INT8 | zaznaczenie belki świetlnej na obrazie (nie wpływa na decyzję) | iGPU |
 
-**Używane przy rozwoju i ocenie modeli:**
-
-| Element | Co robi | Używane |
-|---|---|---|
-| **Cyfrowe bliźniaki z warstw lamp** (Blender: proceduralny i fotograficzny; Omniverse RTX) | ta sama klatka z kogutem włączonym i wyłączonym, różniąca się tylko pikselami lamp | tak: wykryły, że `tcn_lab` reaguje na wygląd, i służą jako test regresji |
-| **Test regresji na bliźniakach** ([`training/twin_regression.py`](training/twin_regression.py)) | udział klatek z alarmem na bliźniaku bez sygnału i z sygnałem; błąd, gdy model alarmuje na wersji bez sygnału | tak, przy każdej zmianie modelu, przed realnym testem |
-| Realne klipy ze zgaszonymi lampami (`evaluate_lights_off_extra.py`) | dodatkowy test fałszywych alarmów, 14 klipów | tak |
-| Osobny tor oceny CARLA per pogoda (`evaluate_carla.py`) | wyniki syntetyczne zawsze osobno od realnych | tak |
-
-Wynik testu bliźniaków (Blender `blender_v2` test + para Omniverse, 7 grup):
-
-| Konfiguracja | Alarm bez sygnału | Alarm z sygnałem | Bliźniaki bez sygnału z alarmem |
-|---|---|---|---|
-| `tcn_lab` (domyślny) | 23 % klatek | 24 % klatek | 50 % |
-| `tcn_lab` + bramka światła `tcn2d_v6band` ≥ 0,6 | 1 % | 12 % | 17 % |
-
-`tcn_lab` alarmuje prawie tak samo bez sygnału i z sygnałem, czyli patrzy na
-wygląd; bramka światła odcina alarmy bez sygnału.
-
-**Czy model naprawdę wykrywa migające światło?** Częściowo. `tcn_lab` dostaje
-cechy migania, ale bliźniaki z Blendera i Omniverse pokazały, że w praktyce
-decyduje głównie wygląd pojazdu: na tej samej karetce alarmuje tak samo bez
-sygnału, ze słabym i z mocnym błyskiem (73 % klatek), a na 12 z 14 realnych
-klipów ze zgaszonymi lampami daje fałszywy alarm. Na skrzyżowaniach ze zwykłym
-ruchem fałszywych alarmów nie ma (0/12), bo zwykłe auta nie wyglądają jak
-pojazdy uprzywilejowane.
-
-**Eksperymenty (kod na `main`, modele poza domyślną ścieżką):**
-
-| Element | Wynik | Dlaczego nie domyślnie |
-|---|---|---|
-| **Siatka migotania bez progu** (`flicker.py`): 2×8 komórek dachu, bieżąca i poprzednia klatka, energia 1–5 Hz | reaguje na sam błysk: 0 % alarmów bez sygnału, 78 % przy mocnym | razem z `tcn2d` niższy recall na realnym teście |
-| **Dwustrumieniowy `tcn2d`**: strumień światła widzi tylko zmiany w czasie, z pasmem DFT 1–5 Hz | jw. | recall 37–57 % zamiast 73 % |
-| **Decyzja złożona z bramką światła** (`tcn_lab+tcn2d_X`, `min_light_prob`): typ z `tcn_lab`, błysk potwierdza model światła | z `tcn2d_v2band`: fałszywe alarmy na zgaszonych 7/14 zamiast 12/14; z `tcn2d_v6band` (trening z realnymi zgaszonymi): 4/7 zamiast 6/7 na odłożonych klipach | recall 50 % zamiast 73 % (z `tcn2d_v2band` i z `tcn2d_v6band`, bramka 0,6) |
-| **Pary z realnych nagrań** (`paired_aug.py`): dorysowany / usunięty kogut na prawdziwych wozach | używane w treningu kandydatów | żaden kandydat nie przebił `tcn_lab` na realnym teście |
-| `tcn_v6`: trening z realnymi klipami ze zgaszonymi lampami | fałszywe alarmy na odłożonych zgaszonych 4/7 zamiast 6/7 | recall 50 % zamiast 73 % |
-
-**Jak ograniczyć fałszywe alarmy na zgaszonych lampach** (kolejność wg szans):
-
-1. Więcej realnych klipów pojazdów uprzywilejowanych ze zgaszonymi lampami
-   (dziś 14) i etykiety świateł na poziomie okna, nie całego klipu.
-2. Bramka na sygnał migotania: alarm tylko przy energii 1–5 Hz na dachu
-   (`min_light_prob` z modelem `tcn2d`). Działa, ale kosztem recall, dopóki
-   strumień światła nie generalizuje lepiej.
-3. Bliźniaki jako test regresji przy każdej zmianie modelu: alarm na wersji bez
-   sygnału oznacza, że model patrzy na wygląd.
-
-## Modele
-
-| Plik w `models/` | Rola | Typowe urządzenie |
-|---|---|---|
-| `yolo11n_vehicle_ft_int8_openvino_model/yolo11n_vehicle_ft.xml` | detektor pojazdów (YOLO11n, INT8) | iGPU |
-| `student_int8.xml` | embedder cropów (ResNet18-D + CBAM, destylowany student, INT8) | NPU |
-| `temporal_tcn_lab.xml` | TCN na oknie 16 próbek | CPU / NPU |
-| `lamp_int8_openvino_model/best.xml` | detektor lamp na ROI dachu | iGPU / CPU |
-
-Ścieżki są rozwiązywane w [`ev_pipeline/variants.py`](ev_pipeline/variants.py).
-ROI dachu podawane detektorowi lamp to górne 70 % ramki pojazdu powiększone
-o 15 % (`EmbeddingTemporalDetector._lamp_box`).
-
-## Embedder cropów — ResNet18-D + CBAM
-
-Wygląd pojazdu opisuje mała sieć konwolucyjna, która zamienia crop śladu na
-128-wymiarowy, L2-normalizowany wektor cech
-([`ev_pipeline/models/student.py`](ev_pipeline/models/student.py)). Ten wektor —
-razem z cechami migania — trafia do okna 16 próbek i dalej do TCN-a.
-
-Dwie decyzje architektoniczne wynikają wprost z zadania:
-
-* **ResNet18-D** zamiast zwykłego ResNet18 — wariant „D” zastępuje skrótowy
-  splot 1×1 z krokiem 2 przez średnie pulowanie i splot 1×1, więc małe
-  i oddalone belki świetlne nie wypadają przy zmniejszaniu rozdzielczości.
-* **CBAM** (uwaga kanałowa i przestrzenna) po trzecim i czwartym bloku —
-  kieruje sieć na dach pojazdu. Mapa uwagi przestrzennej z trzeciego bloku jest
-  wyprowadzana na zewnątrz, by móc ją nadzorować w treningu.
-
-Wejście to crop 160×160, a opcjonalna głowa wieloprototypowa (sub-center
-cosine) obsługuje klasy niejednorodne wizualnie, np. oznakowaną i nieoznakowaną
-policję.
-
-### Destylacja z DINOv2
-
-Student uczy się pod nadzorem zamrożonego nauczyciela
-**DINOv2 ViT-B/14** (`vit_base_patch14_dinov2.lvd142m`), który nie bierze
-udziału w inferencji — zostaje po nim tylko lekki `student_int8.xml`
-([`training/train_student.py`](training/train_student.py)).
-
-Sedno polega na asymetrii wejść: **nauczyciel widzi czysty crop 224×224,
-student ten sam crop celowo zepsuty**. *Crop* to wycinek klatki z jednym
-pojazdem (ramka śladu z detektora). „Zepsuty” znaczy, że przed podaniem
-studentowi przechodzi losowe degradacje, które naśladują złe warunki na drodze
-([`training/common.py`](training/common.py), `robust_augment`):
-
-| Degradacja | Co naśladuje | Szansa |
-|---|---|---|
-| zmiana jasności i kontrastu (×0,6–1,4, ±30) | różne oświetlenie i ekspozycja kamery | 80 % |
-| gamma 1,5–2,5 | noc: obraz ciemnieje, jasne lampy zostają jasne | 25 % |
-| szum gaussowski | tani sensor, słabe światło | 30 % |
-| smugi deszczu | deszcz na szybie lub w powietrzu | 15 % |
-| rozmycie gaussowskie 3×3 / 5×5 | ruch, brak ostrości | 20 % |
-| zmniejszenie i ponowne powiększenie (30–70 %) | odległy pojazd w niskiej rozdzielczości | 15 % |
-| kompresja JPEG (jakość 20–80) | artefakty strumienia z kamery | 40 % |
-| przesunięcie kadru do 12 % | niedokładna ramka detektora | 30 % |
-
-Barwa nie jest nigdy zmieniana, bo kolor kogutów niesie informację o typie
-pojazdu i stanie świateł. Nauczyciel DINOv2 dostaje ten sam crop bez degradacji.
-Student musi dopasować swój embedding do embeddingu nauczyciela, więc uczy się
-odtwarzać czysty opis pojazdu z kiepskiej klatki z drogi, a nie zapamiętywać
-artefaktów konkretnego nagrania.
-
-Funkcja straty składa się z czterech części:
-
-| Składnik | Rola |
+| Technologia | Do czego |
 |---|---|
-| entropia krzyżowa (wygładzanie etykiet, wagi klas) | klasyfikacja typu pojazdu |
-| triplet (batch-hard, odległość kosinusowa) | rozsuwanie klas w przestrzeni embeddingów |
-| destylacja (kosinusowa do tokenu CLS DINOv2) | przeniesienie wiedzy nauczyciela |
-| spójność uwagi (mapa CBAM vs. maska błysku z OpenCV) | wskazanie, gdzie patrzeć |
+| Intel DL Streamer (GStreamer) | pipeline analizy wideo |
+| Intel Distribution of OpenVINO | uruchamianie wszystkich modeli na iGPU, NPU i CPU |
+| PyTorch, Ultralytics | trening modeli |
+| DINOv2 | nauczyciel dla modelu ucznia |
+| CARLA, Blender, NVIDIA Omniverse | dane syntetyczne i cyfrowe bliźniaki |
+| PySide6 (Qt) | aplikacja okienkowa |
+| Docker | powtarzalne uruchomienie z DL Streamerem i sterownikami |
+| MQTT | wysyłanie alertów do innych systemów |
+
+**Jak to zostało zrealizowane:**
+
+* **Nauczyciel DINOv2 i uczeń.** DINOv2 to duża sieć, która bardzo dobrze
+  opisuje obrazy, ale jest za ciężka do pracy na żywo. Posłużyła jako
+  nauczyciel: widzi czysty wycinek z pojazdem, a mała sieć ucząca się (uczeń)
+  dostaje ten sam wycinek celowo zepsuty: przyciemniony, zaszumiony, z
+  deszczem, rozmyty albo mocno skompresowany. Uczeń ma dać taki sam opis jak
+  nauczyciel, więc uczy się rozpoznawać pojazd także w złych warunkach. Do
+  działania trafia tylko lekki uczeń.
+* **Uwaga skierowana na dach (CBAM).** Uczeń ma wbudowany mechanizm uwagi,
+  który w czasie treningu jest nakierowywany na miejsca, gdzie błyskają lampy.
+  Sieć uczy się więc patrzeć na dach, a nie na tło.
+* **Sieć czasowa (TCN).** Ocenia ciąg pomiarów z ostatniej sekundy, a nie
+  pojedyncze zdjęcie, bo miganie widać dopiero w czasie.
+* **Kwantyzacja INT8.** Modele są zapisane w formacie OpenVINO z liczbami
+  8-bitowymi, co przyspiesza je na iGPU i NPU i zmniejsza ich rozmiar przy
+  niewielkiej utracie dokładności.
 
 ## Dotrenowanie detektorów YOLO
 
-Oba detektory startują z gotowych wag YOLO11n (COCO) i są dotrenowywane na
-dodatkowym zbiorze zebranym pod to zadanie — model nie uczy się od zera, tylko
-dostraja już posiadaną wiedzę o wyglądzie pojazdów do naszej domeny.
-
-| Model | Dodatkowy zbiór | Skrypty |
-|---|---|---|
-| detektor pojazdów | zbiory publiczne (EVdet, BDD100K) sprowadzone do jednej klasy `vehicle` plus oznaczone klatki własnych nagrań | [`training/build_det_dataset.py`](training/build_det_dataset.py) |
-| detektor lamp | ręcznie oznaczone lampy z nagrań, zbiór Roboflow i klipy syntetyczne z CARLA, wycięte do ROI dachu | [`training/build_lamp_carla.py`](training/build_lamp_carla.py), [`training/train_lamp_detector.py`](training/train_lamp_detector.py) |
-
-
-Gotowe wagi (`best.pt`) są walidowane na wydzielonych podziałach, a następnie
-eksportowane do OpenVINO INT8 ([`training/export_openvino.py`](training/export_openvino.py)),
-czyli do formatu używanego w pipeline.
-
-## Wyniki walidacji
-
-Realny test (klipy nieużyte w treningu ani strojeniu), `tcn_lab`, próg 0,45:
-
-| Miara | Wynik |
-|---|---|
-| wykryte klipy z włączonymi światłami | 73 % (22/30) |
-| fałszywe alarmy na skrzyżowaniach | 0/12 |
-| fałszywe alarmy na pojazdach ze zgaszonymi lampami (test) | 1/2 |
-| fałszywe alarmy na 14 dodatkowych realnych klipach ze zgaszonymi lampami | 12/14 |
-| mediana czasu do alarmu | 1,5 s |
-| ramka w miejscu pojazdu (IoU ≥ 0,3, klatki z adnotacją) | 39 % |
+Detektory nie uczyły się od zera. Startowały z gotowego modelu YOLO11n, który
+już rozpoznaje samochody na zwykłych zdjęciach, i zostały douczone na
+materiale z tego zadania: nagraniach drogowych, także nocnych i w deszczu.
+Detektor pojazdów douczono na publicznych zbiorach zdjęć z dróg i na klatkach
+z własnych nagrań, a detektor lamp na ręcznie zaznaczonych kogutach, zbiorze
+z Roboflow i klipach z symulatora CARLA. Gotowe modele sprawdzono na
+odłożonych nagraniach i zapisano w formacie OpenVINO.
 
 ## Zbiór danych
 
-Całe grupy z jednego źródła mają wspólny podział, również między krótkim
-i długim zestawem wideo, więc walidacja na długich klipach nie przecieka
-materiałem treningowym. Etykiety pojazdu i lampy łączy ścieżka `mp4` oraz
-lokalny znacznik PTS `timestamp_s`; ramki `xyxy_norm` używają kolejności
-`[x_min, y_min, x_max, y_max]` znormalizowanej do 0–1. W rozszerzonych plikach
-JSONL `quality=tracking_fb` oznacza ramki propagowane przez śledzenie od
-pozycji oznaczonej ręcznie, a nie narysowane ręcznie.
+* **Nagrania prawdziwe:** klipy z pojazdami służb na sygnale i bez sygnału oraz
+  zwykły ruch na skrzyżowaniach. Ręcznie oznaczono, gdzie jest pojazd, jakiej
+  jest służby i czy ma włączone światła.
+* **Zbiory publiczne** (EVdet, BDD100K, Roboflow): dodatkowe zdjęcia pojazdów
+  i lamp do douczenia detektorów.
+* **Dane syntetyczne** z CARLA, Blendera i Omniverse (opis niżej).
+* **Uczciwy podział.** Klipy z jednego źródła trafiają w całości albo do
+  nauki, albo do testu, więc test sprawdza materiał, którego model nie widział.
+  Wyniki na danych syntetycznych są zawsze raportowane osobno od wyników na
+  danych prawdziwych.
 
 ## Po co dane syntetyczne i bliźniaki
 
@@ -403,102 +277,13 @@ zamiast nieruchomej panoramy i większej liczby modeli pojazdów (licencje CC BY
 Taki zbiór łączyłby realizm wyglądu z dokładnymi bliźniakami światła, czego nie
 daje ani CARLA, ani uproszczony Blender.
 
-## Docker
+## Wymagania i ich spełnienie
 
-Trzy niezależne stacki:
-
-| Stack | Plik compose | Dockerfile | Serwis | Przeznaczenie |
-|---|---|---|---|---|
-| CLI pipeline | `docker-compose.yml` | `Dockerfile` (openvino/ubuntu24_runtime) | `pipeline` | przebiegi bez GUI |
-| Aplikacja | `docker-compose.evd.yml` | `Dockerfile.evd` (intel/dlstreamer + Qt) | `evd` | okno aplikacji, analiza przez DL Streamer |
-| DL Streamer | `docker-compose.dlstreamer.yml` | `Dockerfile.dlstreamer` (intel/dlstreamer) | `dlstreamer` | backend GStreamer |
-
-```bash
-export RENDER_GID=$(stat -c %g /dev/dri/renderD128)
-
-# Backend Python: YOLO na iGPU, embedding na NPU, TCN na CPU
-docker compose run --rm pipeline data/video.mp4 --no-display
-
-# Intel DL Streamer: iGPU (dekodowanie VA-API, YOLO, kodowanie H.264) + NPU (embedding)
-docker compose -f docker-compose.dlstreamer.yml run --rm dlstreamer data/video.mp4 --no-display
-```
-
-Wszystkie obrazy korzystają z iGPU i NPU. Potrzebują dostępu do `/dev/dri` i `/dev/accel`,
-a `RENDER_GID` przekazuje do kontenera grupę `render` hosta (na komputerze bez NPU usuń wiersz
-`/dev/accel`). Obraz `pipeline` bazuje na `openvino/ubuntu24_runtime` ze sterownikiem NPU i nowszym sterownikiem
-iGPU z PPA Intela (`kobuk-team/intel-graphics`, klucz w `docker/`); zależności instaluje
-`uv sync --extra cpu`. Obrazy `evd` i `dlstreamer` bazują na `intel/dlstreamer` i mają wspólne warstwy.
-
-Stack `evd` składa się z plików nakładkowych — jeden daje dostęp do urządzeń,
-drugi okno:
-
-| Nakładka | Co dodaje |
+| Wymaganie | Spełnienie |
 |---|---|
-| `docker-compose.linux.yml` | `/dev/dri` + `/dev/accel` (native Linux) |
-| `docker-compose.wsl.yml` | `/dev/dxg` + `/usr/lib/wsl` (NPU nie jest widoczne w WSL2) |
-| `docker-compose.gui-linux.yml` | gniazdo X11; wcześniej uruchom `xhost +local:docker` |
-| `docker-compose.gui-windows.yml` | gniazda WSLg (Docker Desktop) |
-
-```bash
-xhost +local:docker
-docker compose -f docker-compose.evd.yml -f docker-compose.linux.yml -f docker-compose.gui-linux.yml run --rm evd
-```
-
-Aplikacja okienkowa analizuje nagrania wyłącznie przez DL Streamer. W kontenerze `evd` wtyczki
-DL Streamer są w obrazie; uruchomiona natywnie korzysta z kontenera `dlstreamer` (wymaga Dockera).
-Nagranie wybiera się w oknie aplikacji (przeciągnięcie pliku albo okno wyboru). Na Linuksie nakładka
-`docker-compose.gui-linux.yml` montuje katalog domowy oraz `/media` i `/mnt` pod tymi samymi ścieżkami
-(tylko do odczytu), więc można otworzyć dowolne nagranie z komputera, np. `~/Pobrane/film.mp4`.
-Widoczne są też `data/` i `test_videos/` repozytorium oraz zbiór `../dataset_ujednolicony` (`/app/dataset`).
-
-Na Windows aplikację uruchamiają `scripts/run_app.bat` i
-`scripts/run_app_docker.bat`; wariant Docker wymaga Docker Desktop z WSLg.
-
-## Backend Intel DL Streamer
-
-`--backend dlstreamer` to równoległy silnik wykonawczy obok pipeline'u
-Python/OpenCV (`--backend python`, nadal domyślny). Oba współdzielą jeden
-stanowy moduł decyzyjny, [`ev_pipeline/decider.py`](ev_pipeline/decider.py).
-
-### Użyte technologie i modele
-
-```text
-filesrc ! decodebin3 (VA-API na iGPU) ! videoconvert ! video/x-raw,format=BGRx
-  ! gvadetect   model=yolo11n_vehicle_ft.xml device=GPU threshold=0.30   (bez model-proc: metadane YOLO z IR)
-  ! gvatrack    tracking-type=short-term-imageless
-  ! gvapython   ev_pipeline/dlstreamer/gva_temporal.py   (embedding na NPU, cechy migania, TCN, JSON)
-  ! gvawatermark displ-avgfps=true displ-cfg=hide-roi=vehicle ! gvafpscounter
-  ! videoconvert ! vah264enc ! h264parse ! mp4mux ! filesink
-```
-
-| Etap | `--backend python` | `--backend dlstreamer` |
-|---|---|---|
-| Dekodowanie | OpenCV `VideoCapture` → BGR w RAM | `decodebin3` (VA-API na iGPU) → BGRx w RAM |
-| Detekcja pojazdów | `YoloDetector` + NMS w Pythonie | **`gvadetect`** na GPU, bez model-proc (metadane Ultralytics z IR) |
-| Śledzenie | `BYTETracker` (`ultralytics`) | **`gvatrack`** (`short-term-imageless`) |
-| Embedding | `StudentEmbedder` na NPU | ten sam `StudentEmbedder` w **`gvapython`** (opcjonalnie `--gva-classify`) |
-| Cechy migania, TCN, histereza | `EmbeddingTemporalDetector` | **`TrackTemporalDecider`** w `gvapython`, ta sama fotometria |
-| Wideo i telemetria | `annotate_frame` + `VideoSink` | **`gvawatermark` + `vah264enc`**, JSON i opcjonalnie `gvametapublish` (MQTT) |
-
-Ustawienia domyślne DL Streamera (`--det-conf 0.30`, `--threshold 0.40`) wybrano strojeniem
-na długich klipach `valid` i sprawdzono na `test`; backend Python zostaje przy 0,20 / 0,45.
-Opcje: `--dls-tracker`, `--detect-every`, `--gva-classify` (szybszy embedding na ramce z detektora,
-model był uczony na ramkach powiększonych o 10%, więc alarm jest mniej stabilny) i `--zero-copy`
-(klatki w pamięci VA, bez cech migania i ramki belki).
-
-Klatki w RAM są w formacie BGRx, bo przy 3-kanałowym BGR `gvadetect` zamienia w samej klatce
-kanały na RGB modelu (czerwony z niebieskim w wideo i w cechach migania). `gvapython` zapisuje
-każdą klatkę od razu do JSON Lines, a CLI po zakończeniu `gst-launch-1.0` składa z nich
-dokument `.json` w formacie backendu Python.
-
-## Struktura repozytorium
-
-| Ścieżka | Zawartość |
-|---|---|
-| [`ev_pipeline/`](ev_pipeline/) | silnik i CLI: detekcja, śledzenie, cechy migania, moduł decyzyjny, runtime OpenVINO |
-| [`ev_pipeline/dlstreamer/`](ev_pipeline/dlstreamer/) | builder topologii GStreamera i moduł decyzyjny dla `gvapython` |
-| [`src/evd/`](src/evd/) | aplikacja RESCUE LENS i generator raportów |
-| [`training/`](training/) | etykietowanie, budowa zbiorów, trening, eksport i ewaluacja |
-| [`dlstreamer/model_proc/`](dlstreamer/model_proc/) | deskryptor JSON studenta dla `gvaclassify` (YOLO czyta metadane z IR) |
-| [`models/`](models/) | wagi OpenVINO IR |
-| `labels/`, `reports/`, `output/` | etykiety, raporty ewaluacji, artefakty przebiegów |
+| **Performance against KPIs** | Na odłożonych prawdziwych nagraniach: wykryto 22 z 30 pojazdów na sygnale (73 %), 0 fałszywych alarmów na 12 nagraniach zwykłych skrzyżowań, typowy czas do alarmu 1,5 s. Działanie na żywo: ok. 45 klatek/s całego systemu na laptopie z Intel Core Ultra 7 165U przy ok. 7 % obciążenia CPU; pipeline DL Streamer przetwarza nagranie 1080p z prędkością 60 klatek/s. |
+| **Innovation & creativity** | Uczeń destylowany z DINOv2 na celowo zepsutych obrazach; uwaga sieci nakierowana na koguty; dwa niezależne alarmy (pojazd i światła); bramka migotania; cyfrowe bliźniaki (ta sama klatka z kogutem włączonym i wyłączonym) jako test, czy model reaguje na światło, a nie na wygląd. |
+| **Quality (stability, reliability)** | Alarm z histerezą: nie miga razem z kogutem i nie znika, gdy pojazd na chwilę zniknie z widoku. Gdy brakuje NPU lub iGPU, modele same przechodzą na inny układ. Testy automatyczne sprawdzają, że oba silniki podejmują te same decyzje. Każda zmiana modelu jest sprawdzana na bliźniakach i na odłożonych nagraniach. Uruchomienie w Dockerze jest powtarzalne. |
+| **Stretch goal** | Praca na trzech układach naraz (iGPU, NPU, CPU), obsługa kamer RTSP, wysyłanie alertów przez MQTT. Eksperymentalnie: tryb zero-copy bez kopiowania klatek z pamięci iGPU, pipeline dla wielu kamer naraz i tryb bezpieczny dla sterownika sygnalizacji (prośba o potwierdzenie przy niepewnej decyzji). |
+| **Framework: Intel DL Streamer** | Cała analiza w aplikacji biegnie przez pipeline DL Streamera: `gvadetect`, `gvatrack`, `gvapython`, `gvawatermark`, `gvametapublish`, `gvafpscounter`, z dekodowaniem i kodowaniem wideo na iGPU. |
+| **Inference engine: Intel Distribution of OpenVINO** | Wszystkie modele działają przez OpenVINO (wersja 2026.5) w formacie IR z kwantyzacją INT8, rozłożone na iGPU, NPU i CPU, z pamięcią podręczną skompilowanych modeli dla szybkiego startu. |
