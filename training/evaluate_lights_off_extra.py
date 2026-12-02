@@ -33,13 +33,14 @@ from training.evaluate_e2e import clip_metrics, run_clip
 
 
 def parse_spec(spec: str) -> tuple[str, dict]:
-    """``NAME:temporal:det:thr:attack:release:min_updates[:min_type_prob[:min_light_prob]]`` -> name, EdgeConfig options."""
+    """``NAME:temporal:det:thr:attack:release:min_updates[:min_type_prob[:min_light_prob[:min_flicker]]]`` -> name, EdgeConfig options."""
     parts = spec.split(":")
     name, temporal, det, thr, attack, release, min_updates = parts[:7]
     return name, {"temporal": temporal, "detector_model": det, "threshold": float(thr), "attack": int(attack),
                   "release": int(release), "min_updates": int(min_updates),
                   "min_type_prob": float(parts[7]) if len(parts) >= 8 else 0.0,
-                  "min_light_prob": float(parts[8]) if len(parts) >= 9 else 0.0}
+                  "min_light_prob": float(parts[8]) if len(parts) >= 9 else 0.0,
+                  "min_flicker": float(parts[9]) if len(parts) >= 10 else 0.0}
 
 
 def main() -> None:
