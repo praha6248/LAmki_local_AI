@@ -444,8 +444,10 @@ xhost +local:docker
 docker compose -f docker-compose.evd.yml -f docker-compose.linux.yml -f docker-compose.gui-linux.yml run --rm evd
 ```
 
-Aplikacja okienkowa analizuje nagrania wyłącznie przez DL Streamer. W kontenerze `evd` wtyczki
+Aplikacja okienkowa analizuje nagrania przez DL Streamer, gdy jest dostępny. W kontenerze `evd` wtyczki
 DL Streamer są w obrazie; uruchomiona natywnie korzysta z kontenera `dlstreamer` (wymaga Dockera).
+Bez wtyczek DL Streamer i bez Dockera używa silnika Python/OpenVINO
+w tym samym procesie (CPU/GPU/NPU); w raporcie widać to jako `backend: python`.
 Nagranie wybiera się w oknie aplikacji (przeciągnięcie pliku albo okno wyboru). Na Linuksie nakładka
 `docker-compose.gui-linux.yml` montuje katalog domowy oraz `/media` i `/mnt` pod tymi samymi ścieżkami
 (tylko do odczytu), więc można otworzyć dowolne nagranie z komputera, np. `~/Pobrane/film.mp4`.
@@ -453,6 +455,17 @@ Widoczne są też `data/` i `test_videos/` repozytorium oraz zbiór `../dataset_
 
 Na Windows aplikację uruchamiają `scripts/run_app.bat` i
 `scripts/run_app_docker.bat`; wariant Docker wymaga Docker Desktop z WSLg.
+
+### Ikona na pulpicie (Linux)
+
+```bash
+bash scripts/install_desktop_icon.sh
+```
+
+Dodaje ikonę „aLArmki” na pulpicie i w menu aplikacji; kliknięcie uruchamia
+[`scripts/run_app.sh`](scripts/run_app.sh), czyli aplikację z bieżącego kodu repozytorium
+(po `git pull` następne uruchomienie to już nowa wersja). Komunikaty trafiają do `output/app.log`.
+Skrypt instalacyjny trzeba uruchomić ponownie tylko po przeniesieniu folderu repozytorium.
 
 ## Backend Intel DL Streamer
 

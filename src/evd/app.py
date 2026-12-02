@@ -423,14 +423,24 @@ class Worker(QObject):
         self.key = None
         self.stop_flag = False
         self.pause_flag = False
+        self.backend = None   # "dlstreamer" or "python" once loaded
 
     def _load(self, opts: dict) -> None:
-        """Prepare the DL Streamer pipeline (it runs as its own GStreamer process, locally or in Docker)."""
+        """Prepare the pipeline: DL Streamer (own GStreamer process, locally or in Docker) when it is
+        available, otherwise the in-process Python/OpenVINO engine."""
         key = (opts["det_device"], opts["app_device"], int(opts["detect_every_n"]))
         if self.pipeline is not None and key == self.key:
             return
+        self.pipeline = None
         self.status.emit("loading", "Sprawdzanie DL Streamera…")
-        self.pipeline = DlsGuiPipeline(ROOT / "models", key[0], key[1], key[2])
+        try:
+            self.pipeline, self.backend = DlsGuiPipeline(ROOT / "models", key[0], key[1], key[2]), "dlstreamer"
+        except RuntimeError:   # no DL Streamer plugins and no Docker: use the Python engine
+            self.pipeline = None
+        if self.pipeline is None:
+            from ev_pipeline.gui_backend import GuiPipeline   # pulls in ultralytics/PyTorch (ByteTrack)
+            self.status.emit("loading", "Ładowanie modeli…")
+            self.pipeline, self.backend = GuiPipeline(ROOT / "models", key[0], key[1], key[2]), "python"
         self.key = key
 
     def preload(self, opts: dict) -> None:
@@ -441,8 +451,9 @@ class Worker(QObject):
         """
         try:
             self._load(opts)
-            self.status.emit("loading", "Rozgrzewanie modeli…")
-            self.pipeline.warmup()
+            if hasattr(self.pipeline, "warmup"):   # the Python engine compiles its models when it loads
+                self.status.emit("loading", "Rozgrzewanie modeli…")
+                self.pipeline.warmup()
             self.status.emit("ready", self.pipeline.info)
         except Exception as e:  # noqa: BLE001
             self.status.emit("ready", f"{type(e).__name__}: {e}")  # run() will retry and report the error
@@ -2426,7 +2437,7 @@ class MainWindow(QMainWindow):
         self.log = AnalysisLog(p, MODEL_NAME)
         self.log.outputs["status"] = "running"
         self.log.outputs["devices"] = f"{self.opts['det_device']} · {self.opts['app_device']}"
-        self.log.outputs["backend"] = "dlstreamer"
+        self.log.outputs["backend"] = self.worker.backend or "dlstreamer"
         self.history.append(self.log)
         self._refresh_recent()
         cap = cv2.VideoCapture(str(p))
