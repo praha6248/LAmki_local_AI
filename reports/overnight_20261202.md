@@ -1,11 +1,11 @@
 # Raport nocny 2026-12-02: detektor pojazdów uprzywilejowanych
 
-> **Status: WERSJA ROBOCZA (00:50 CET).** Wersja końcowa zostanie wypchnięta przed 07:30, z linkami do raportów sesji równoległych.
+> **Status: wersja końcowa (07:20 CET).** Obejmuje punkty a1, a2, a3, a4, b4, b5, d1 i weryfikację wyników innych sesji. Pozostałe punkty opisują raporty poniżej.
 
 Raporty sesji równoległych:
 - [overnight_20261202_analysis.md](overnight_20261202_analysis.md): c1, c2 (klasyfikacja), c3. Sesja night-analysis.
-- `overnight_20261202_closedloop.md`: b1, b2, korytarz c2. Sesja night-closedloop; jeszcze nie ma go na main.
-- `overnight_20261202_render.md`: d2, e1 (Omniverse). Sesja night-render; jeszcze nie ma go na main.
+- [overnight_20261202_closedloop.md](overnight_20261202_closedloop.md): b1, b2, korytarz c2 (sesja night-closedloop; kod na gałęzi `feature/carla-closed-loop`). Pętla MQTT działa end to end (≈0,4 ms); wąskim gardłem jest zasięg detektora: tylko 6 z 15 przejazdów kamerą słupową alarmuje przed linią zatrzymania.
+- `overnight_20261202_render.md`: d2, e1 (Blender/Omniverse), sesja night-render. O 07:20 plik był tylko w worktree `cache/wt_render/reports/`, jeszcze nie na main; link zadziała, gdy sesja go wypchnie.
 
 Plan nocy i stan punktów są w [night_plan_20261202.md](night_plan_20261202.md).
 
@@ -192,6 +192,16 @@ Light recall z pretreningiem też był niższy. Nie uruchamiałem e2e.
 - reguła OR;
 - a3 jako etykiety automatyczne;
 - d1/a4 v1 (bardzo niski recall).
+
+## Prace trwające rano (sesja główna, stan z tablicy agentów o 07:20)
+
+Poniższe wyniki pochodzą od sesji głównej; nie weryfikowałem ich z plikami.
+
+- v4 (trening z bliźniakami Blender bez różnicy globalnej):
+  - tcnv4: recall 86,7 %, ale FA na skrzyżowaniach 2/12, lights-off 2/2 i LO-14 12/14. Bliźniaki nie oduczyły jednostrumieniowego tcn skrótu wyglądowego.
+  - v4band: recall 36,7 %, 0/12, LO-14 3/14.
+- Pilot Omniverse z mocnym błyskiem: modele dwustrumieniowe reagują na kogut (v2band 0 % klatek z alarmem bez sygnału, 40 % z mocnym sygnałem), a tcn_lab alarmuje tak samo z sygnałem i bez (73 %).
+- W toku: bramka `min_light_prob` na composite (7876683; z bramką 0,5 pilot daje 7 % / 73 % alarmu bez sygnału / z mocnym sygnałem) oraz trening v5 na renderach fotograficznych. Wyniki mają trafić do raportów sesji głównej.
 
 ## Rekomendacje (do decyzji użytkownika)
 
