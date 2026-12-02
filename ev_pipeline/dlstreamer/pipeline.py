@@ -35,7 +35,7 @@ from ..variants import EdgeConfig
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 DLS_DET_CONF = 0.30
-DLS_THRESHOLD = 0.40
+DLS_THRESHOLD = 0.34
 VIDEOCONVERT = "videoconvert n-threads=0"
 DLS_FLICKER_GATE = 0.03
 

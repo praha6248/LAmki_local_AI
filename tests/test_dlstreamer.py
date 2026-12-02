@@ -346,7 +346,7 @@ def test_default_pipeline_matches_python_backend_features(sample_video: Path, al
     assert '"hsv_flash":true' in gst and '"embed_device":"NPU"' in gst
     assert "gvafpscounter" in gst
     assert 'format=BGRx"' in gst and 'format=BGR"' not in gst
-    assert "threshold=0.30" in detect and '"threshold":0.4' in gst and '"flicker_gate":0.03' in gst
+    assert "threshold=0.30" in detect and '"threshold":0.34' in gst and '"flicker_gate":0.03' in gst
     cfg.det_conf, cfg.threshold = 0.5, 0.6
     tuned = build_gst_pipeline(cfg)
     assert "threshold=0.50" in tuned and '"threshold":0.6' in tuned
