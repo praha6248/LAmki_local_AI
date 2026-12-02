@@ -95,7 +95,7 @@ def main() -> None:
                         continue
                     grid = flicker_mask(grids[-WIN:])
                     stack = np.stack(grids[-WIN:]).sum(0)
-                    flick = (stack >= 1) & (stack <= int(0.85 * WIN))   # strictly alternating cells only
+                    flick = (stack >= 1) & (stack <= int(0.85 * WIN))
                     if not flick.any():
                         continue
                     bh = pb[3] - pb[1]
@@ -104,13 +104,12 @@ def main() -> None:
                     res = lamp.predict(img[roi[1]:roi[3], roi[0]:roi[2]], conf=args.conf, verbose=False)[0]
                     if not len(res.boxes):
                         continue
-                    # flicker cells -> frame coordinates (cell centres)
                     ys, xs = np.nonzero(flick)
                     sx, sy = (rect[2] - rect[0]) / GRID, (rect[3] - rect[1]) / GRID
                     cx, cy = rect[0] + (xs + 0.5) * sx - roi[0], rect[1] + (ys + 0.5) * sy - roi[1]
                     keep = []
                     for bx in res.boxes.xyxy.cpu().numpy():
-                        mx, my = max(sx, 4), max(sy, 4)   # tolerance of one grid cell
+                        mx, my = max(sx, 4), max(sy, 4)
                         inside = (cx >= bx[0] - mx) & (cx <= bx[2] + mx) & (cy >= bx[1] - my) & (cy <= bx[3] + my)
                         if inside.any():
                             keep.append(bx)

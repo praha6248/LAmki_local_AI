@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Add an "aLArmki" icon to the desktop and to the application menu (Linux, GNOME/KDE/XFCE).
-# The icon runs scripts/run_app.sh, i.e. always the current code of this repository.
-# Run once: bash scripts/install_desktop_icon.sh   (again only if the repository folder moves)
 set -eu
 REPO="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 DESKTOP_DIR="$(xdg-user-dir DESKTOP 2>/dev/null || echo "$HOME/Desktop")"
@@ -28,7 +25,7 @@ EOF
 for target in "$APPS_DIR/aLArmki.desktop" "$DESKTOP_DIR/aLArmki.desktop"; do
   entry >"$target"
   chmod +x "$target"
-  gio set "$target" metadata::trusted true 2>/dev/null || true   # GNOME: allow launching without asking
+  gio set "$target" metadata::trusted true 2>/dev/null || true
 done
 update-desktop-database "$APPS_DIR" 2>/dev/null || true
 echo "Ikona aLArmki: $DESKTOP_DIR/aLArmki.desktop oraz w menu aplikacji."

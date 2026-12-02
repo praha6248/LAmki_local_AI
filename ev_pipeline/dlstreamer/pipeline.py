@@ -34,18 +34,9 @@ from ..variants import EdgeConfig
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-# Defaults chosen by a parameter sweep of this backend (README, "Intel DL Streamer backend"):
-# on 20 long valid+test clips with active lights they detect 18/20 vehicles instead of 16/20
-# (0.20 / 0.45) and raise frame-level F1 from 0.66 to 0.76, at the cost of more false-alarm time
-# on vehicles with lights off. The Python backend keeps its own defaults (0.20 / 0.45).
-DLS_DET_CONF = 0.30    # gvadetect threshold: drops non-vehicle boxes such as shop fronts
-DLS_THRESHOLD = 0.40   # combined emergency alarm threshold of the temporal decision
-# Colour conversion on all CPU cores (n-threads=0 = automatic): single-threaded videoconvert was
-# the bottleneck on 1080p60 (29.8 FPS for the whole pipeline; 60.3 FPS with all cores).
+DLS_DET_CONF = 0.30
+DLS_THRESHOLD = 0.40
 VIDEOCONVERT = "videoconvert n-threads=0"
-# Roof flicker energy (1-5 Hz, flicker.py) the combined and light alarms need. tcn_lab alone fires on
-# emergency vehicles with the lights off; on verified lights-off clips the gate cut the false-alarm
-# time by 43 % with all 16 checked active-light vehicles still detected (release dataset 2026-12-02).
 DLS_FLICKER_GATE = 0.03
 
 
@@ -65,16 +56,12 @@ class DlStreamerConfig:
     fps: float = 30.0
     threshold: float | None = None
     zero_copy: bool = False
-    # Embed crops with gvaclassify (faster) instead of the Python backend's embedder
-    # in gvapython (same features as --backend python). Zero-copy implies it.
     gva_classify: bool = False
-    # gvadetect confidence threshold (None: DLS_DET_CONF) and gvatrack algorithm.
     det_conf: float | None = None
-    # Per-frame track states (JSON Lines) for the desktop app; None disables them.
     tracks_out: str | None = None
     tracker: str = "short-term-imageless"
-    min_box: int | None = None  # smallest vehicle box side (pixels) the decision considers; None: 16
-    flicker_gate: float | None = None  # roof flicker energy the alarms need; None: DLS_FLICKER_GATE
+    min_box: int | None = None
+    flicker_gate: float | None = None
     output_video: Path | None = None
     output_json: str | None = None
     display: bool = False
@@ -167,10 +154,7 @@ def _source_chain(source: str, zero_copy: bool) -> str:
     else:
         src = f'filesrc location={shlex.quote(str(Path(source).resolve()))} ! decodebin3'
     if zero_copy:
-        # GStreamer "va" plugin memory type (the old gstreamer-vaapi name was VASurface).
         return f'{src} ! vapostproc ! capsfilter caps="video/x-raw(memory:VAMemory)"'
-    # BGRx, not BGR: for 3-channel BGR frames gvadetect converts to the model's RGB input in place,
-    # which swaps red and blue in the annotated video and in gvapython's flash features.
     return f'{src} ! {VIDEOCONVERT} ! capsfilter caps="video/x-raw,format=BGRx"'
 
 
@@ -182,7 +166,6 @@ def _single_stream_branch(cfg: DlStreamerConfig, shared_instances: bool = False)
     tuned = EdgeConfig(models_dir=cfg.models_dir, temporal=cfg.temporal)
     det_xml = (cfg.models_dir / tuned.detector_model).resolve()
     stu_proc = (cfg.model_proc_dir / "student_embed.json").resolve()
-    # Without pixels in system memory (zero-copy) only gvaclassify can embed the crops.
     use_classify = cfg.gva_classify or cfg.zero_copy
 
     stu_xml, stu_batch = (cfg.models_dir / "student_int8.xml").resolve(), 8
@@ -222,8 +205,6 @@ def _single_stream_branch(cfg: DlStreamerConfig, shared_instances: bool = False)
     parts = [
         _source_chain(str(cfg.input_source), cfg.zero_copy),
         (
-            # No model-proc: gvadetect reads the YOLO type, labels and letterboxing from the
-            # Ultralytics metadata in the IR and then matches the Python detector's boxes.
             f"gvadetect model={shlex.quote(str(det_xml))} "
             f"device={det_dev} inference-interval={max(1, cfg.detect_every)} threshold={cfg.det_conf if cfg.det_conf is not None else DLS_DET_CONF:.2f}"
             f"{preproc}{det_inst}"
@@ -233,8 +214,6 @@ def _single_stream_branch(cfg: DlStreamerConfig, shared_instances: bool = False)
         "queue",
     ]
     if use_classify:
-        # gvaclassify embeds the detector box as is; gvapython embeds it enlarged by 10 %
-        # like the training crops, which keeps the alarm steadier (see README).
         parts += [
             (
                 f"gvaclassify model={shlex.quote(str(stu_xml))} model-proc={shlex.quote(str(stu_proc))} "
@@ -262,8 +241,6 @@ def build_gst_pipeline(cfg: DlStreamerConfig) -> str:
     chain = [_single_stream_branch(cfg, shared_instances=False)]
 
     if cfg.display or cfg.output_video is not None:
-        # gvafpscounter must follow gvawatermark for displ-avgfps to draw the FPS.
-        # Draw only the decision (EMERGENCY / lightbar regions added by gvapython), not every detected vehicle.
         chain.append("gvawatermark displ-avgfps=true displ-cfg=hide-roi=vehicle,font-scale=0.4 ! gvafpscounter")
 
     if cfg.output_video is not None:
@@ -394,6 +371,6 @@ def run_dlstreamer_pipeline(cfg: DlStreamerConfig) -> int:
             sys.stdout.write(line)
             match = _FPS_LINE.search(line)
             if match:
-                average_fps = float(match.group(1))  # the last report covers the whole run
+                average_fps = float(match.group(1))
     assemble_json(cfg, average_fps, interrupted=proc.returncode != 0)
     return proc.returncode

@@ -86,7 +86,6 @@ def build_records(args, split: str, models: list, names: list[str]) -> dict[str,
         env = env_score(*clip_env_stats(args.data / rel))
         base = {"kind": kind, "fps": meta["fps"], "size": (w, h), "n": n, "boxes": boxes}
         ens_s = s[: args.n_members].mean(0)
-        # Rows of ``s``: the members first, the reference model last.
         for name in names:
             sc = ens_s if name == "ensemble" else s[args.n_members]
             ups = sorted(((f, tid, float(v), 1.0, 0.0) for (f, tid), v in zip(info, sc)), key=lambda u: u[0])

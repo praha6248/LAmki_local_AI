@@ -62,7 +62,7 @@ def compile_with_fallback(
             compiled = c.compile_model(model, device, config or {"PERFORMANCE_HINT": "LATENCY"})
             log.info("Compiled %s on %s", Path(model_path).name, device)
             return compiled, device
-        except RuntimeError as exc:  # unsupported operation on this device
+        except RuntimeError as exc:
             errors.append(f"{device}: {exc}")
     raise RuntimeError(f"Cannot compile {model_path}: " + "; ".join(errors))
 
@@ -86,7 +86,6 @@ class YoloDetector:
         self.request = self.compiled.create_infer_request()
         self.async_queue = ov.AsyncInferQueue(self.compiled, jobs=2)
         n_classes = int(self.compiled.output(0).get_partial_shape()[1].get_length()) - 4
-        # A fine-tuned single-class ("vehicle") detector has one score row: keep it.
         self.classes = np.array((0,) if n_classes == 1 else classes)
         self._canvas = np.full((1, imgsz, imgsz, 3), 114, dtype=np.uint8)
         self._last_geom: tuple[int, int, int, int] | None = None
@@ -235,7 +234,6 @@ class StudentEmbedder:
         raw_shape = c.read_model(str(model_path)).input(0).get_partial_shape()
         size = int(raw_shape[2].get_length())
         for device in _candidate_devices(devices):
-            # Only the CPU handles dynamic batching without recompiling per batch size.
             try_dynamic = device.startswith("CPU")
             if try_dynamic:
                 try:

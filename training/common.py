@@ -55,7 +55,6 @@ def robust_augment(image: np.ndarray, rng: random.Random) -> np.ndarray:
     if rng.random() < 0.5:
         img = cv2.flip(img, 1)
     if rng.random() < 0.3:
-        # Random crop jitter that keeps most of the vehicle.
         h, w = img.shape[:2]
         dx, dy = int(w * rng.uniform(0, 0.12)), int(h * rng.uniform(0, 0.12))
         x0, y0 = rng.randint(0, dx), rng.randint(0, dy)
@@ -66,7 +65,6 @@ def robust_augment(image: np.ndarray, rng: random.Random) -> np.ndarray:
         beta = rng.uniform(-30, 30)
         f = f * alpha + beta
     if rng.random() < 0.25:
-        # Night: gamma darkening keeps bright lamps bright.
         gamma = rng.uniform(1.5, 2.5)
         f = 255.0 * (np.clip(f, 0, 255) / 255.0) ** gamma
     if rng.random() < 0.3:
@@ -78,7 +76,6 @@ def robust_augment(image: np.ndarray, rng: random.Random) -> np.ndarray:
         k = rng.choice([3, 5])
         img = cv2.GaussianBlur(img, (k, k), 0)
     if rng.random() < 0.15:
-        # Downscale-upscale imitates distant, low-resolution vehicles.
         h, w = img.shape[:2]
         s = rng.uniform(0.3, 0.7)
         small = cv2.resize(img, (max(4, int(w * s)), max(4, int(h * s))), interpolation=cv2.INTER_AREA)

@@ -64,7 +64,7 @@ def main() -> None:
         weights, imgsz = parts[0], int(parts[1])
         classes = list(COCO_VEHICLES) if len(parts) < 3 or parts[2] == "coco" else None
         model = YOLO(weights)
-        hits = defaultdict(lambda: [0, 0, 0])   # size -> [n, hit30, hit50]
+        hits = defaultdict(lambda: [0, 0, 0])
         for e, img in images:
             h, w = img.shape[:2]
             res = model.predict(img, imgsz=imgsz, conf=args.conf, classes=classes, verbose=False)[0]

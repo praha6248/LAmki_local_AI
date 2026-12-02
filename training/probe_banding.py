@@ -129,7 +129,6 @@ def main() -> None:
         tr = json.load(open(tp))
         fps = float(tr["fps"])
         frames = {fr["f"]: fr["objs"] for fr in tr["frames"]}
-        # Target track id: the one with the best IoU with the manual vehicle boxes.
         votes = defaultdict(float)
         for t, box in veh[clip]:
             for o in frames.get(int(round(t * fps)), []):
@@ -152,7 +151,6 @@ def main() -> None:
                 grabbed[idx] = fr
             idx += 1
         cap.release()
-        # Box-relative lamp position from on-frames.
         rel = []
         for f, p in want.items():
             if p["state"] != "on" or f not in grabbed:
@@ -197,7 +195,6 @@ def main() -> None:
             rows.append(row)
             if len(tiles) < 400:
                 tiles.append((row, fr[y0:y1, x0:x1].copy()))
-            # Steady reference: brightest red (tail/brake) or white blob of other tracks.
             for o in objs:
                 if o["id"] == tid:
                     continue
@@ -225,11 +222,10 @@ def main() -> None:
                         for k, v in banding_metrics(chn).items():
                             r2[f"{name}_{k}"] = v
                     rows.append(r2)
-                break  # one reference vehicle per frame
+                break
         print(clip, color, f"{W}x{H}", "track", tid, "rel", np.round(rel, 2), flush=True)
 
     json.dump(rows, open(out / "probe_rows.json", "w"))
-    # Montage: on / off beacon patches upscaled 8x (nearest) for visual inspection.
     for state in ("on", "off"):
         sel = [t for r, t in tiles if r["state"] == state][:60]
         cells = []

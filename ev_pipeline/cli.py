@@ -45,7 +45,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dls-tracker", default="short-term-imageless", choices=["short-term-imageless", "zero-term-imageless", "zero-term"], help="DL Streamer: gvatrack tracking type")
     parser.add_argument("--flicker-gate", type=float, help="DL Streamer: roof flicker energy (1-5 Hz) the alarms need (default: 0.03; 0 disables)")
     parser.add_argument("--min-box", type=int, help="DL Streamer: smallest vehicle box side in pixels (default: 16)")
-    parser.add_argument("--tracks-jsonl", help=argparse.SUPPRESS)  # DL Streamer: per-frame track states for the app
+    parser.add_argument("--tracks-jsonl", help=argparse.SUPPRESS)
     parser.add_argument("--gva-classify", action="store_true", help="DL Streamer: embed vehicle crops with gvaclassify (faster; default embeds them in gvapython like the Python backend)")
     parser.add_argument("--mqtt-address", help="DL Streamer: publish per-frame metadata to an MQTT broker (host:port)")
     parser.add_argument("--mqtt-topic", default="lamki/emergency", help="DL Streamer: MQTT topic for published alerts")

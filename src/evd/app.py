@@ -19,7 +19,6 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-# Qt must be imported BEFORE cv2 (opencv-python sets its own Qt plugin path)
 from PySide6.QtCore import QByteArray, QEasingCurve, QObject, QPoint, QPointF, QRectF, QVariantAnimation, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import (QAction, QActionGroup, QColor, QFont, QFontDatabase, QFontMetrics, QIcon, QImage,
                            QSyntaxHighlighter, QTextCharFormat, QTextCursor, QTextFormat,
@@ -32,15 +31,15 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFil
                                QVBoxLayout, QWidget)
 
 _qt_plugin_env = os.environ.get("QT_QPA_PLATFORM_PLUGIN_PATH")
-import cv2  # noqa: E402
+import cv2
 if _qt_plugin_env is None:
     os.environ.pop("QT_QPA_PLATFORM_PLUGIN_PATH", None)
 
-from .report import (LIGHT_ACTIVE, LIGHT_INACTIVE, LIGHT_UNKNOWN, TYPE_NAMES,  # noqa: E402
+from .report import (LIGHT_ACTIVE, LIGHT_INACTIVE, LIGHT_UNKNOWN, TYPE_NAMES,
                      AnalysisLog)
 
-from ev_pipeline.dlstreamer.gui import DlsGuiPipeline  # noqa: E402
-from ev_pipeline.ov_runtime import core  # noqa: E402
+from ev_pipeline.dlstreamer.gui import DlsGuiPipeline
+from ev_pipeline.ov_runtime import core
 
 ROOT = Path(__file__).resolve().parents[2]
 FONTS_DIR = ROOT / "assets" / "fonts"
@@ -50,7 +49,6 @@ DATASET = Path("/app/dataset") if Path("/app/dataset").exists() else ROOT.parent
 APP_VERSION = "v.1.0"
 SPEEDS = (0.25, 0.5, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0)
 
-# ---------------------------------------------------------------- design tokens (Figma: LAmpki – projekt)
 THEMES = {
     "dark": dict(
         bg0="#0B1730", bg1="#070E1F", bg2="#050914", glow1="#2563EB", glow1_a=0.30, glow2="#1D4ED8", glow2_a=0.20,
@@ -70,13 +68,11 @@ THEMES = {
         t_ambulance="#2563EB", t_police="#2563EB", t_fire="#D97706", t_other_service="#7C3AED", t_emergency="#2563EB"),
 }
 T: dict = dict(THEMES["dark"])
-# The video and its control bar look the same in both themes.
-# Video overlays stay exactly as in main (boxes, labels and the light-bar marker are not part of the restyle).
 OV_OK, OV_OK_TEXT, OV_BAR, OV_BAR_TEXT, OV_DARK, OV_NEU = "#65dfbc", "#092c25", "#ffd166", "#302309", "#0a0e16", "#b8c7de"
 PLAYER_TRACK, PLAYER_FILL = "#3A4560", "#60A5FA"
 MONO = "'JetBrains Mono', 'Cascadia Mono', Consolas, monospace"
 
-TYPOGRAPHY = {  # objectName: (size px, weight, colour token, monospaced digits)
+TYPOGRAPHY = {
     "brand": (24, 700, "text", False), "tileVal": (22, 500, "text", True), "tileCap": (11, 500, "muted", False),
     "dlgTitle": (18, 600, "text", False), "statVal": (17, 500, "text", True), "legend": (11, 500, "muted", False), "h4": (24, 600, "text", False), "h5": (16, 600, "text", False),
     "h8": (14, 600, "text", False), "body13": (13, 400, "muted", False), "body12": (12, 400, "muted", False),
@@ -212,7 +208,6 @@ QCheckBox::indicator:checked {{ background:{t['accent']}; border:1px solid {t['a
 """
 
 
-# ---------------------------------------------------------------- icons and decorations
 ICONS = {
     "logo": '<path d="M6 15a6 6 0 0 1 12 0" stroke="C" stroke-width="2" stroke-linecap="round"/><rect x="4" y="15" width="16" height="4.5" rx="1.6" stroke="C" stroke-width="2"/><path d="M12 3.5v3M4.8 6.8l2 2M19.2 6.8l-2 2" stroke="C" stroke-width="2" stroke-linecap="round"/>',
     "live": '<path d="M16 10l5-3v10l-5-3" stroke="C" stroke-width="1.8" stroke-linejoin="round"/><rect x="2.5" y="6" width="13.5" height="12" rx="2.5" stroke="C" stroke-width="1.8"/>',
@@ -305,7 +300,7 @@ class Backdrop(QWidget):
         p.end()
         return pm
 
-    def paintEvent(self, _):  # noqa: N802
+    def paintEvent(self, _):
         """Draw the cached picture."""
         if self._cache is None or self._cache.size() != self.size():
             self._cache = self._render()
@@ -330,7 +325,7 @@ class Skyline(QWidget):
         self.setFixedHeight(130)
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
 
-    def paintEvent(self, _):  # noqa: N802
+    def paintEvent(self, _):
         """Draw the silhouette scaled to the widget."""
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
@@ -407,12 +402,11 @@ def repolish(w: QWidget) -> None:
     w.style().polish(w)
 
 
-# ---------------------------------------------------------------- processing thread
 class Worker(QObject):
     """Runs the pipeline on a background thread and reports per-frame states."""
 
     state = Signal(dict)
-    status = Signal(str, str)          # status, message
+    status = Signal(str, str)
     finished = Signal(dict)
     failed = Signal(str)
 
@@ -423,7 +417,7 @@ class Worker(QObject):
         self.key = None
         self.stop_flag = False
         self.pause_flag = False
-        self.backend = None   # "dlstreamer" or "python" once loaded
+        self.backend = None
 
     def _load(self, opts: dict) -> None:
         """Prepare the pipeline: DL Streamer (own GStreamer process, locally or in Docker) when it is
@@ -435,10 +429,10 @@ class Worker(QObject):
         self.status.emit("loading", "Sprawdzanie DL Streamera…")
         try:
             self.pipeline, self.backend = DlsGuiPipeline(ROOT / "models", key[0], key[1], key[2]), "dlstreamer"
-        except RuntimeError:   # no DL Streamer plugins and no Docker: use the Python engine
+        except RuntimeError:
             self.pipeline = None
         if self.pipeline is None:
-            from ev_pipeline.gui_backend import GuiPipeline   # pulls in ultralytics/PyTorch (ByteTrack)
+            from ev_pipeline.gui_backend import GuiPipeline
             self.status.emit("loading", "Ładowanie modeli…")
             self.pipeline, self.backend = GuiPipeline(ROOT / "models", key[0], key[1], key[2]), "python"
         self.key = key
@@ -451,12 +445,12 @@ class Worker(QObject):
         """
         try:
             self._load(opts)
-            if hasattr(self.pipeline, "warmup"):   # the Python engine compiles its models when it loads
+            if hasattr(self.pipeline, "warmup"):
                 self.status.emit("loading", "Rozgrzewanie modeli…")
                 self.pipeline.warmup()
             self.status.emit("ready", self.pipeline.info)
-        except Exception as e:  # noqa: BLE001
-            self.status.emit("ready", f"{type(e).__name__}: {e}")  # run() will retry and report the error
+        except Exception as e:
+            self.status.emit("ready", f"{type(e).__name__}: {e}")
 
     def run(self, path: str, opts: dict) -> None:
         """Process ``path`` at the video pace (live view); models are loaded on start-up."""
@@ -467,19 +461,18 @@ class Worker(QObject):
                                           realtime=True, hook=self._hook)
             stats["interrupted"] = self.stop_flag
             self.finished.emit(stats)
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             self.failed.emit(f"{type(e).__name__}: {e}")
 
     def _hook(self, frame, state: dict) -> bool:
         """Forward the state and the raw frame (live view) to the GUI thread; returning False stops the pipeline."""
         state["_frame"] = bgr_to_qimage(frame)
         self.state.emit(state)
-        while self.pause_flag and not self.stop_flag:  # paused from the GUI; FPS excludes this wait
+        while self.pause_flag and not self.stop_flag:
             time.sleep(0.03)
         return not self.stop_flag
 
 
-# ---------------------------------------------------------------- painted widgets
 class Bar(QWidget):
     """Thin rounded progress / seek bar; emits ``seek`` with a fraction when clicked or dragged."""
 
@@ -499,7 +492,7 @@ class Bar(QWidget):
         self.value = max(0.0, min(1.0, v))
         self.update()
 
-    def paintEvent(self, _):  # noqa: N802
+    def paintEvent(self, _):
         """Draw the track and the filled part."""
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
@@ -514,13 +507,13 @@ class Bar(QWidget):
             g.setColorAt(1, qc(self.fill or T["acc2"]))
             p.setBrush(g)
             p.drawRoundedRect(QRectF(0, y, self.width() * self.value, self.h), rad, rad)
-        if self.clickable:  # round knob, as in the design
+        if self.clickable:
             x = min(max(6.0, self.width() * self.value), self.width() - 6.0)
             p.setBrush(QColor("#FFFFFF"))
             p.setPen(QPen(qc("#2563EB", 0.35), 3))
             p.drawEllipse(QPointF(x, self.height() / 2), 6, 6)
 
-    def mousePressEvent(self, e):  # noqa: N802
+    def mousePressEvent(self, e):
         """Seek to the clicked position."""
         if self.clickable:
             self.seek.emit(max(0.0, min(1.0, e.position().x() / max(1, self.width()))))
@@ -544,12 +537,12 @@ class Timeline(QWidget):
     def __init__(self):
         """Create an empty timeline."""
         super().__init__()
-        self.span: tuple[float, float] | None = None   # track x-range (aligned with the player's seek bar)
+        self.span: tuple[float, float] | None = None
         self.setMinimumHeight(68)
         self.setCursor(Qt.PointingHandCursor)
         self.setMouseTracking(True)
         self.events: list[dict] = []
-        self._lanes: list[tuple[QRectF, str]] = []   # hit boxes for the hover tooltips
+        self._lanes: list[tuple[QRectF, str]] = []
         self.alarms: dict[str, list[dict]] = {}
         self.gutter = 0
         self.duration = 1.0
@@ -577,7 +570,7 @@ class Timeline(QWidget):
             return self.span[0], self.span[1] - self.span[0]
         return self.gutter, max(1, self.width() - self.gutter)
 
-    def resizeEvent(self, e):  # noqa: N802
+    def resizeEvent(self, e):
         """Ask the owner to realign the track."""
         super().resizeEvent(e)
         self.resized.emit()
@@ -587,7 +580,7 @@ class Timeline(QWidget):
         self.pos_s = t
         self.update()
 
-    def paintEvent(self, _):  # noqa: N802
+    def paintEvent(self, _):
         """Draw the event track, intervals, playhead and tick labels."""
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
@@ -625,7 +618,7 @@ class Timeline(QWidget):
                 self._lanes.append((r.adjusted(-2, -3, 2, 3), f"{self.TIPS.get(key, key)}: "
                                     f"{mmss_cs(span['start_s'])} – {mmss_cs(span['end_s'])}"))
         row_label("Wykrycia", top + 14, T["ok"])
-        lanes: list[float] = []          # greedy lane assignment so overlapping events stay visible
+        lanes: list[float] = []
         placed = []
         for e in sorted(self.events, key=lambda e: e["start_s"]):
             lane = next((i for i, end in enumerate(lanes) if end < e["start_s"]), None)
@@ -655,7 +648,7 @@ class Timeline(QWidget):
         f.setFamilies(["JetBrains Mono", "Consolas"])
         p.setFont(f)
         fm = QFontMetrics(f)
-        n = max(1, min(5, int(w // (fm.horizontalAdvance("00:00") + 24))))  # ticks never overlap
+        n = max(1, min(5, int(w // (fm.horizontalAdvance("00:00") + 24))))
         short = self.duration < 5
         if short:
             n = max(1, min(n, int(self.duration / 0.5)))
@@ -666,13 +659,13 @@ class Timeline(QWidget):
             tx = left + min(max(0, w * i / n - tw / 2), w - tw)
             p.drawText(QPointF(tx, top + 53), s)
 
-    def mousePressEvent(self, e):  # noqa: N802
+    def mousePressEvent(self, e):
         """Seek to the clicked time."""
         left, width = self._track()
         relative = (e.position().x() - left) / width
         self.seek.emit(self.duration * max(0.0, min(1.0, relative)))
 
-    def mouseMoveEvent(self, e):  # noqa: N802
+    def mouseMoveEvent(self, e):
         """Drag to seek; hover over a bar shows what it is and when."""
         if e.buttons() & Qt.LeftButton:
             self.mousePressEvent(e)
@@ -707,7 +700,7 @@ class VideoCanvas(QWidget):
 
     double_clicked = Signal()
 
-    def mouseDoubleClickEvent(self, e):  # noqa: N802
+    def mouseDoubleClickEvent(self, e):
         """Double click toggles full screen."""
         if e.button() == Qt.LeftButton:
             self.double_clicked.emit()
@@ -727,7 +720,7 @@ class VideoCanvas(QWidget):
         self.img, self.objs, self.caption, self.alarms = img, objs, caption, alarms
         self.update()
 
-    def paintEvent(self, _):  # noqa: N802
+    def paintEvent(self, _):
         """Draw the letterboxed frame and overlays in the style of the Figma results screen."""
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
@@ -771,7 +764,6 @@ class VideoCanvas(QWidget):
                     p.setBrush(Qt.NoBrush)
                     p.setPen(QPen(QColor(OV_BAR), 2))
                     p.drawRoundedRect(b, 2, 2)
-                    # leader line from the light bar to its label (right of the vehicle box)
                     lx, ly2 = r.right() + 8, b.center().y() + 35
                     p.setPen(QPen(QColor(OV_BAR), 2))
                     p.drawLine(QPointF(b.right(), b.center().y()), QPointF(lx - 2, b.center().y()))
@@ -780,7 +772,6 @@ class VideoCanvas(QWidget):
                     _pill(p, min(lx + 6, W - 190), ly2 - 14, f"Światła aktywne · {conf:.2f}", OV_BAR,
                           OV_BAR_TEXT, 11, QFont.DemiBold, pad=12, height=29)
         _pill(p, ox + 16, oy + 16, self.caption, OV_DARK, "#f3f6fc", 10, QFont.Medium, pad=11, height=27, radius=5)
-        # alarm states are shown next to the video (results) or not at all; the picture stays clean
 
 
 class Player(QWidget):
@@ -791,7 +782,7 @@ class Player(QWidget):
     """
 
     position = Signal(float)
-    live_paused = Signal(bool)   # live mode: the user paused (True) or resumed (False) the analysis
+    live_paused = Signal(bool)
     resized = Signal()
 
     def __init__(self):
@@ -804,15 +795,13 @@ class Player(QWidget):
         self.live = False
         self.live_index = -1
         self.reviewing = False
-        self.aspect_fit = False   # True: video height follows the width (no bars), capped by ``max_video_h``
+        self.aspect_fit = False
         self.max_video_h = 10_000
-        self._home = None         # (layout, index, stretch) while the player is full screen
-        # Playback follows the wall clock (precise timer, late frames skipped without decoding),
-        # so videos play at their real pace instead of slowing down and stuttering.
+        self._home = None
         self.timer = QTimer(self)
         self.timer.setTimerType(Qt.PreciseTimer)
         self.timer.timeout.connect(self._on_timer)
-        self._clock: tuple[float, int] | None = None   # (start time, start frame) of the running playback
+        self._clock: tuple[float, int] | None = None
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
@@ -874,7 +863,7 @@ class Player(QWidget):
     def _count(self) -> int:
         return max(self.log.total_frames, len(self.log.frames)) if self.log else 1
 
-    def resizeEvent(self, e):  # noqa: N802
+    def resizeEvent(self, e):
         """In aspect-fit mode keep the video area at the aspect ratio of the video."""
         if self.aspect_fit and self._home is None:
             w, h = self.log.size if self.log and all(self.log.size) else (16, 9)
@@ -928,7 +917,7 @@ class Player(QWidget):
         """Jump to a frame index."""
         if self.cap is None:
             return
-        if self.live:  # rewind inside the analysed part; this pauses the analysis
+        if self.live:
             if self.live_index < 0:
                 return
             idx = min(idx, self.live_index)
@@ -1003,7 +992,7 @@ class Player(QWidget):
             self.resizeEvent(QResizeEvent(self.size(), self.size()))
             self.window().activateWindow()
 
-    def keyPressEvent(self, e):  # noqa: N802
+    def keyPressEvent(self, e):
         """Keys while the player is full screen (the main window shortcuts do not reach it)."""
         if self._home is None:
             return super().keyPressEvent(e)
@@ -1020,7 +1009,7 @@ class Player(QWidget):
     def _start_timer(self) -> None:
         """Start playback at the video pace (times the playback speed) from the current frame."""
         self._clock = (time.perf_counter(), self.index)
-        self.timer.start(max(4, int(250 / (self.log.fps * self.speed))))  # four checks per frame
+        self.timer.start(max(4, int(250 / (self.log.fps * self.speed))))
 
     def _on_timer(self) -> None:
         """Show the frame due now; frames that are already late are skipped (grabbed, not decoded)."""
@@ -1055,7 +1044,7 @@ class JsonHighlighter(QSyntaxHighlighter):
     RULES = ((r'"[^"]*"(?=\s*:)', "acc2"), (r':\s*"[^"]*"', "ok"), (r"-?\b\d+(\.\d+)?\b", "amber"),
              (r"\b(true|false|null)\b", "red"))
 
-    def highlightBlock(self, text):  # noqa: N802
+    def highlightBlock(self, text):
         """Apply the rules to one line."""
         for pattern, token in self.RULES:
             fmt = QTextCharFormat()
@@ -1097,7 +1086,7 @@ def thumbnail(path: Path, t: float, w: int = 96, h: int = 60, badge: str = "") -
             cap.release()
             if ok:
                 img = bgr_to_qimage(fr)
-        except Exception:  # noqa: BLE001 - a missing thumbnail must not break the list
+        except Exception:
             img = None
         pm = QPixmap(w * 2, h * 2)
         pm.fill(Qt.transparent)
@@ -1172,7 +1161,7 @@ class SidePanel(QFrame):
         self.body_lay.setContentsMargins(0, 0, 0, 0)
         self.body_lay.setSpacing(12)
         v.addWidget(self.body, 1)
-        v.addStretch(0)   # keeps the header at the top while the body is folded away
+        v.addStretch(0)
         self.anim = QVariantAnimation(self)
         self.anim.setDuration(220)
         self.anim.setEasingCurve(QEasingCurve.OutCubic)
@@ -1222,7 +1211,7 @@ class SidePanel(QFrame):
             self.title.hide()
         self.stepped.emit()
 
-    def resizeEvent(self, e):  # noqa: N802
+    def resizeEvent(self, e):
         """Keep the content at full width; the left panel slides out to the left, the right one to the right."""
         super().resizeEvent(e)
         self.inner.resize(self.full, self.height())
@@ -1274,7 +1263,7 @@ class Clickable(QFrame):
 
     clicked = Signal()
 
-    def mousePressEvent(self, e):  # noqa: N802
+    def mousePressEvent(self, e):
         """Emit ``clicked`` on a left click."""
         if e.button() == Qt.LeftButton:
             self.clicked.emit()
@@ -1293,12 +1282,12 @@ class ListRow(Clickable):
         if self.rm is not None:
             self.rm.setVisible(True)
 
-    def enterEvent(self, e):  # noqa: N802
+    def enterEvent(self, e):
         """Hover: show the delete button."""
         self.sync_rm(True)
         super().enterEvent(e)
 
-    def leaveEvent(self, e):  # noqa: N802
+    def leaveEvent(self, e):
         """Hover ended."""
         self.sync_rm(False)
         super().leaveEvent(e)
@@ -1315,19 +1304,19 @@ class DropZone(QFrame):
         self.setObjectName("drop")
         self.setAcceptDrops(True)
 
-    def dragEnterEvent(self, e):  # noqa: N802
+    def dragEnterEvent(self, e):
         """Highlight while a file is dragged over."""
         if e.mimeData().hasUrls():
             e.acceptProposedAction()
             self.setProperty("hover", True)
             repolish(self)
 
-    def dragLeaveEvent(self, _):  # noqa: N802
+    def dragLeaveEvent(self, _):
         """Remove the highlight."""
         self.setProperty("hover", False)
         repolish(self)
 
-    def dropEvent(self, e):  # noqa: N802
+    def dropEvent(self, e):
         """Emit the first dropped local file."""
         self.dragLeaveEvent(None)
         for u in e.mimeData().urls():
@@ -1344,11 +1333,11 @@ class _Gutter(QWidget):
         super().__init__(view)
         self.view = view
 
-    def sizeHint(self):  # noqa: N802
+    def sizeHint(self):
         """Width needed for the longest label."""
         return QSize(self.view.gutter_width(), 0)
 
-    def paintEvent(self, e):  # noqa: N802
+    def paintEvent(self, e):
         """Delegate painting to the view."""
         self.view.paint_gutter(e)
 
@@ -1377,18 +1366,18 @@ class JsonView(QPlainTextEdit):
         else:
             self.gutter.update(0, rect.y(), self.gutter.width(), rect.height())
 
-    def changeEvent(self, e):  # noqa: N802
+    def changeEvent(self, e):
         """The style sheet sets the font after construction: resize the margin then."""
         super().changeEvent(e)
         if e.type() in (e.Type.FontChange, e.Type.StyleChange):
             self.setViewportMargins(self.gutter_width(), 0, 0, 0)
 
-    def showEvent(self, e):  # noqa: N802
+    def showEvent(self, e):
         """Final font is known once shown."""
         super().showEvent(e)
         self.setViewportMargins(self.gutter_width(), 0, 0, 0)
 
-    def resizeEvent(self, e):  # noqa: N802
+    def resizeEvent(self, e):
         """Keep the margin beside the text."""
         super().resizeEvent(e)
         cr = self.contentsRect()
@@ -1441,7 +1430,7 @@ class JsonDialog(QDialog):
         self.hl = JsonHighlighter(text.document())
         text.setPlainText("\n".join(lines))
         v.addWidget(text, 1)
-        if 0 <= current < len(lines):   # mark and show the frame that is on screen
+        if 0 <= current < len(lines):
             block = text.document().findBlockByNumber(current)
             sel = QTextEdit.ExtraSelection()
             sel.format.setBackground(qc(T["accent"], 0.22))
@@ -1450,7 +1439,7 @@ class JsonDialog(QDialog):
             text.setExtraSelections([sel])
             text.setTextCursor(QTextCursor(block))
             text.centerCursor()
-        text.horizontalScrollBar().setValue(0)   # lines start at their beginning
+        text.horizontalScrollBar().setValue(0)
 
 
 class SettingsDialog(QDialog):
@@ -1548,8 +1537,6 @@ class SettingsDialog(QDialog):
                 "detect_every_n": int(self.n.currentText()), "write_video": self.video.isChecked()}
 
 
-# ---------------------------------------------------------------- main window
-# ---------------------------------------------------------------- saved analyses ("Moje nagrania")
 HISTORY_DIR = ROOT / "output" / "app" / "history"
 
 
@@ -1586,8 +1573,8 @@ def load_history() -> list[AnalysisLog]:
     for p in sorted(HISTORY_DIR.glob("*.pkl")) if HISTORY_DIR.exists() else []:
         try:
             with open(p, "rb") as f:
-                log = pickle.load(f)  # noqa: S301 - files written by this app only
-        except Exception:  # noqa: BLE001 - an old or broken file is skipped
+                log = pickle.load(f)
+        except Exception:
             continue
         if isinstance(log, AnalysisLog) and log.path.exists():
             log.outputs["history_file"] = str(p)
@@ -1620,7 +1607,7 @@ def tabular(w: QWidget) -> QWidget:
     try:
         f.setFeature(QFont.Tag("tnum"), 1)
         w.setFont(f)
-    except (AttributeError, TypeError):  # Qt < 6.7
+    except (AttributeError, TypeError):
         pass
     return w
 
@@ -1655,7 +1642,7 @@ class MainWindow(QMainWindow):
         self.models_ready = False
         self._pending: str | None = None
         self.theme_mode = "auto"
-        self.panels = {"left": True, "right": True}   # side panels of the results screen
+        self.panels = {"left": True, "right": True}
         self.frame_json: list[str] = []
 
         self.thread = QThread(self)
@@ -1668,7 +1655,7 @@ class MainWindow(QMainWindow):
         self.worker.finished.connect(self.on_finished)
         self.worker.failed.connect(self.on_failed)
         self.thread.start()
-        self.preload_job.emit(dict(self.opts))  # compile and warm up the models right away
+        self.preload_job.emit(dict(self.opts))
 
         self.backdrop = root = Backdrop()
         rl = QHBoxLayout(root)
@@ -1677,7 +1664,7 @@ class MainWindow(QMainWindow):
         rl.addWidget(self._build_nav())
         self.stack = QStackedWidget()
         self.stack.addWidget(self._page(self._build_analyze()))
-        self.stack.addWidget(self._build_results())   # side panels sit flush with the window
+        self.stack.addWidget(self._build_results())
         rl.addWidget(self.stack, 1)
         self.setCentralWidget(root)
         self._build_toast(root)
@@ -1699,10 +1686,8 @@ class MainWindow(QMainWindow):
         self.set_theme("auto")
         self._refresh_recent()
         self.go("analyze")
-        # "Test 0 ms": show the model status only if loading takes noticeably long
         QTimer.singleShot(200, lambda: self.load_note.setVisible(not self.models_ready))
 
-    # ---------------------------------------------------------- layout
     def _build_nav(self) -> QWidget:
         nav = QWidget()
         nav.setObjectName("nav")
@@ -1773,7 +1758,6 @@ class MainWindow(QMainWindow):
         hl.addWidget(page, 1)
         return holder
 
-    # ---------------------------------------------------------- screen 1: live analysis
     def _build_analyze(self) -> QWidget:
         page = QWidget()
         page.setObjectName("page")
@@ -1782,7 +1766,6 @@ class MainWindow(QMainWindow):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self.analyze_stack)
 
-        # upload: one large drop field, content centred
         self.drop = DropZone()
         self.drop.dropped.connect(self.start)
         dl = QVBoxLayout(self.drop)
@@ -1811,7 +1794,6 @@ class MainWindow(QMainWindow):
         dl.addStretch(1)
         self.analyze_stack.addWidget(self.drop)
 
-        # analysis: live player that stays on screen afterwards
         view = QWidget()
         vv = QVBoxLayout(view)
         vv.setContentsMargins(0, 0, 0, 0)
@@ -1851,7 +1833,6 @@ class MainWindow(QMainWindow):
         self.analyze_stack.addWidget(view)
         return page
 
-    # ---------------------------------------------------------- screen 2: reports
     def _build_results(self) -> QWidget:
         page = QWidget()
         page.setObjectName("page")
@@ -1859,13 +1840,12 @@ class MainWindow(QMainWindow):
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(0)
 
-        # left: analysed recordings, flush with the side bar
         self.left_panel = SidePanel("Nagrania", "left", 304)
         self.rec_box = QWidget()
         self.rec_box.setObjectName("eventsBox")
         self.rec_box.setStyleSheet("QWidget#eventsBox { background:transparent; }")
         self.rec_lay = QVBoxLayout(self.rec_box)
-        self.rec_lay.setContentsMargins(0, 0, 6, 0)   # room for the scroll bar: rows never run under it
+        self.rec_lay.setContentsMargins(0, 0, 6, 0)
         self.rec_lay.setSpacing(4)
         rs = QScrollArea()
         rs.setWidgetResizable(True)
@@ -1876,7 +1856,6 @@ class MainWindow(QMainWindow):
         self.left_panel.stepped.connect(lambda: QTimer.singleShot(0, self._fit_report_video))
         row.addWidget(self.left_panel)
 
-        # centre: video and timeline on the window background
         self.res_center = QStackedWidget()
         center = QWidget()
         cv = QVBoxLayout(center)
@@ -1924,7 +1903,6 @@ class MainWindow(QMainWindow):
         hl.addWidget(self.res_center)
         row.addWidget(holder, 1)
 
-        # right: what the challenge asks for (KPIs), the frame JSON and the detections, in one column
         self.res_right = SidePanel("Szczegóły", "right", 372)
         self.res_right.stepped.connect(lambda: QTimer.singleShot(0, self._fit_report_video))
         params = QWidget()
@@ -1994,7 +1972,7 @@ class MainWindow(QMainWindow):
         ps.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         ps.setWidget(params)
         ps.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background:transparent; }")
-        self.events_lay = QVBoxLayout()   # detection cards are no longer shown; kept for the playback highlight
+        self.events_lay = QVBoxLayout()
         self.res_right.body_lay.addWidget(ps, 1)
         row.addWidget(self.res_right)
         self.event_cards: list[tuple[QFrame, dict]] = []
@@ -2020,7 +1998,7 @@ class MainWindow(QMainWindow):
         h.addStretch(1)
         v.addWidget(head)
         v.addWidget(body)
-        box.title_label = name   # lets show_results add a count to "Wykrycia"
+        box.title_label = name
 
         def toggle():
             body.setVisible(not body.isVisible())
@@ -2067,10 +2045,10 @@ class MainWindow(QMainWindow):
             name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
             col.addWidget(name)
             meta = tabular(label(when(log.added), "small"))
-            meta.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)  # row never wider than the list
+            meta.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
             col.addWidget(meta)
             st = log.outputs.get("status", "running")
-            if st != "done":   # only unfinished analyses carry a status chip
+            if st != "done":
                 text, role = {"cancelled": ("Przerwana", "pillNeu"), "error": ("Błąd", "pillWarn")}.get(
                     st, ("W toku", "pillSoft"))
                 col.addWidget(label(text, role), 0, Qt.AlignLeft)
@@ -2145,7 +2123,6 @@ class MainWindow(QMainWindow):
         self.res_center.setCurrentIndex(0)
         self.res_right.show()
         events = log.events()
-        # per-frame output of the pipeline (JSONL): the numbers the challenge asks for
         self.frame_json = []
         jl = log.outputs.get("frames_jsonl")
         try:
@@ -2159,7 +2136,7 @@ class MainWindow(QMainWindow):
                 self.frame_fps.append(float(json.loads(line).get("pipeline_fps") or 0.0))
             except ValueError:
                 self.frame_fps.append(0.0)
-        valid = [f for f in self.frame_fps[1:] if f > 0]   # the first frame has no time yet
+        valid = [f for f in self.frame_fps[1:] if f > 0]
         fps = log.outputs.get("pipeline_fps")
         self.kv["fps"].setText(f"{fps:.1f}" if fps else "—")
         self.kv["fps_min"].setText(f"{min(valid):.1f}" if valid else "—")
@@ -2188,11 +2165,10 @@ class MainWindow(QMainWindow):
 
     def _fit_report_video(self) -> None:
         """Largest video that still leaves room for the timeline without scrolling."""
-        # page margins 2 × 24, player bar 56, spacing 20, the timeline and a few px of slack
         self.player.max_video_h = max(240, self.stack.height() - 48 - 56 - 20 - self.timeline_card.height() - 6)
         self.player.resizeEvent(QResizeEvent(self.player.size(), self.player.size()))
 
-    def resizeEvent(self, e):  # noqa: N802
+    def resizeEvent(self, e):
         """Refit the report video to the window and keep the toast at the bottom centre."""
         super().resizeEvent(e)
         if hasattr(self, "player"):
@@ -2200,7 +2176,6 @@ class MainWindow(QMainWindow):
         if hasattr(self, "toast"):
             self._place_toast()
 
-    # ---------------------------------------------------------- deleting (undo toast instead of a confirm dialog)
     def _build_toast(self, parent: QWidget) -> None:
         self.toast = frame("toast")
         self.toast.setParent(parent)
@@ -2235,7 +2210,7 @@ class MainWindow(QMainWindow):
         """Remove an analysis from the list at once; its files are deleted when the undo time is over."""
         if log.outputs.get("status") == "running" or log not in self.history:
             return
-        self._commit_delete()   # only one pending deletion
+        self._commit_delete()
         idx = self.history.index(log)
         self.history.pop(idx)
         self._deleted = (idx, log)
@@ -2299,7 +2274,7 @@ class MainWindow(QMainWindow):
             self.json_frame_time.setText("" if ts is None else mmss_cs(ts / 1000))
             text = challenge_json(self.frame_json[idx])
             self.json_frame.setPlainText(text)
-            lines = self.json_frame.document().documentLayout().documentSize().height()   # incl. wrapped lines
+            lines = self.json_frame.document().documentLayout().documentSize().height()
             self.json_frame.setFixedHeight(int(min(320, max(96, lines * QFontMetrics(self.json_frame.font())
                                                             .lineSpacing() + 30))))
         except ValueError:
@@ -2326,7 +2301,6 @@ class MainWindow(QMainWindow):
         if self.json_frame.isVisible() and self.result_log is not None:
             self._show_frame_json(self.player.index)
 
-    # ---------------------------------------------------------- navigation, theme, dialogs
     def go(self, page: str) -> None:
         """Switch screen and highlight the navigation item."""
         idx = {"analyze": 0, "results": 1}[page]
@@ -2369,7 +2343,7 @@ class MainWindow(QMainWindow):
         elif done:
             self.show_results(done[0])
         else:
-            self.res_center.setCurrentIndex(1)  # actionable empty state
+            self.res_center.setCurrentIndex(1)
             self.res_right.hide()
             self.go("results")
 
@@ -2400,7 +2374,6 @@ class MainWindow(QMainWindow):
         if p is not None and p.log is not None:
             p.seek_frame(int(p.index + dt * p.log.fps))
 
-    # ---------------------------------------------------------- analysis lifecycle
     def open_dialog(self) -> None:
         """Choose a video file."""
         start_dir = DATASET / "wideo" if (DATASET / "wideo").exists() else ROOT / "test_videos"
@@ -2409,12 +2382,12 @@ class MainWindow(QMainWindow):
         if f:
             self.start(f)
 
-    def dragEnterEvent(self, e):  # noqa: N802
+    def dragEnterEvent(self, e):
         """Accept dropped files anywhere in the window."""
         if e.mimeData().hasUrls():
             e.acceptProposedAction()
 
-    def dropEvent(self, e):  # noqa: N802
+    def dropEvent(self, e):
         """Start the analysis of the first dropped file."""
         for u in e.mimeData().urls():
             if u.isLocalFile():
@@ -2461,7 +2434,7 @@ class MainWindow(QMainWindow):
         """Stop the current analysis (if any) and show the upload field again."""
         self._pending = None
         if self.busy:
-            self.cancel()   # on_finished shows the upload field
+            self.cancel()
             return
         self.aplayer.pause()
         self.analyze_stack.setCurrentIndex(0)
@@ -2493,7 +2466,7 @@ class MainWindow(QMainWindow):
         if img is not None:
             self.aplayer.push_live(img, i)
         tot = st["total_frames"] or self.log.total_frames or 1
-        if (i + 1) % 3 and i + 1 < tot:   # the text does not need every frame
+        if (i + 1) % 3 and i + 1 < tot:
             return
         left = max(0.0, (tot - i - 1) / max(st["src_fps"] or 30.0, 1e-3))
         self.an_info.set([("FPS pipeline'u", f"{st['fps_avg']:.1f}"), ("Klatka", f"{i + 1} / {tot}"),
@@ -2540,7 +2513,7 @@ class MainWindow(QMainWindow):
         self.analyze_stack.setCurrentIndex(0)
         QMessageBox.critical(self, "Błąd analizy", msg)
 
-    def closeEvent(self, e):  # noqa: N802
+    def closeEvent(self, e):
         """Stop the worker before closing."""
         self._commit_delete()
         self.worker.stop_flag = True
@@ -2559,7 +2532,7 @@ def main() -> int:
     args = parser.parse_args()
     app = QApplication([sys.argv[0]])
     app.setApplicationName("aLArmki")
-    for ttf in sorted(FONTS_DIR.glob("*.ttf")):  # bundled Inter and JetBrains Mono (SIL OFL)
+    for ttf in sorted(FONTS_DIR.glob("*.ttf")):
         QFontDatabase.addApplicationFont(str(ttf))
     font = QFont("Inter")
     font.setPixelSize(13)

@@ -27,15 +27,13 @@ import random
 import bpy
 
 GROUPS = ("g0", "g1", "g2", "g3")
-LAMP_EMISSION = 40.0     # emission strength of a unit in its group pass
-LAMP_LIGHT_W = 12.0      # point light power (W) of a unit in its group pass
+LAMP_EMISSION = 40.0
+LAMP_LIGHT_W = 12.0
 
-# vehicle kind -> CARLA-compatible class name of the per-frame JSONL
 VEHICLE_CLASS = {"ambulance_van": "karetki", "police_sedan": "policja", "police_van": "policja",
                  "fire_truck": "straz_pozarna", "civilian_sedan": "vehicle", "civilian_suv": "vehicle"}
 
 
-# ----------------------------------------------------------------------------- materials
 
 def principled(name: str, colour, rough: float = 0.4, metal: float = 0.0, emission=None, strength: float = 0.0,
                checker=None, checker_scale: float = 4.0) -> bpy.types.Material:
@@ -76,7 +74,6 @@ def asphalt(name: str, wet: bool) -> bpy.types.Material:
     return mat
 
 
-# ----------------------------------------------------------------------------- primitives
 
 def _link(obj, parent):
     if parent is not None:
@@ -142,7 +139,6 @@ class LampRig:
             lobj.data.energy = LAMP_LIGHT_W if on else 0.0
 
 
-# ----------------------------------------------------------------------------- vehicles
 
 LIVERIES = {
     "ambulance_van": [((0.85, 0.85, 0.82), (0.9, 0.75, 0.05)), ((0.9, 0.8, 0.05), (0.05, 0.4, 0.1)),
@@ -201,7 +197,7 @@ def build_vehicle(kind: str, rng: random.Random, name: str = "EV", lens_tint=(0.
         bar_z, bar_x, bar_w = roof_top + 0.06, L * 0.4, W * 0.9
         wr, wx = 0.5, (L * 0.36, -L * 0.3)
         front_x, rear_x, low_z = L / 2, -L / 2, 0.85
-    else:  # sedans / suv
+    else:
         suv = kind == "civilian_suv"
         L, W = (4.7, 1.9) if suv else (4.8, 1.85)
         lower_h = 0.85 if suv else 0.7
@@ -246,7 +242,6 @@ def build_vehicle(kind: str, rng: random.Random, name: str = "EV", lens_tint=(0.
     return root, rig, parts
 
 
-# ----------------------------------------------------------------------------- scene
 
 def build_street(rng: random.Random, wet: bool, night: bool, cross_road: bool):
     """Two-lane road along X with markings, sidewalks, buildings and (at night) street lights.
@@ -306,7 +301,6 @@ def build_street(rng: random.Random, wet: bool, night: bool, cross_road: bool):
     return ambient_lights, ambient_mats
 
 
-# ----------------------------------------------------------------------------- imported (photographic) vehicles
 
 def build_gltf_vehicle(path: str, cls_kind: str, length_m: float, yaw_deg: float, rng: random.Random,
                        name: str = "EV", lens_tint=(0.6, 0.65, 0.75)):
@@ -359,7 +353,6 @@ def build_gltf_vehicle(path: str, cls_kind: str, length_m: float, yaw_deg: float
     own_rear = [o for o in meshes if "siren" in o.name.lower()]
     own_bar = [o for o in meshes if "toplight" in o.name.lower() or "lightbar" in o.name.lower()]
     if own_rear or own_bar:
-        # The model has its own beacon meshes: put the lamp units exactly on them.
         for o in own_rear:
             lo, hi = bbox(o)
             cover("g0" if (lo.y + hi.y) > 0 else "g1", "rear", lo, hi, (-0.3, 0, 0))
@@ -369,7 +362,6 @@ def build_gltf_vehicle(path: str, cls_kind: str, length_m: float, yaw_deg: float
             cover("g0", "bar", Vector((lo.x, mid, lo.z)), Vector((hi.x, hi.y, hi.z)), (0, 0, 0.1))
             cover("g1", "bar", Vector((lo.x, lo.y, lo.z)), Vector((hi.x, mid, hi.z)), (0, 0, 0.1))
     else:
-        # Body width without mirrors: the widest mesh points near the roof.
         upper = [q for q in pts if q.z > mn.z + 0.85 * H]
         Wb = (max(q.y for q in upper) - min(q.y for q in upper)) if upper else W
         for side, g in ((1, "g0"), (-1, "g1")):

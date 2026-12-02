@@ -33,7 +33,6 @@ import numpy as np
 
 GROUPS = ("g0", "g1", "g2", "g3")
 
-# Linear-RGB emitter colours (relative; multiplied by the per-clip gain).
 COLOURS: dict[str, tuple[float, float, float]] = {
     "blue": (0.02, 0.16, 1.0),
     "red": (1.0, 0.03, 0.01),
@@ -83,7 +82,6 @@ class Pattern:
         if self.name in ("off",):
             return {g: zero for g in GROUPS}
         if self.name == "pl_blue_alternate":
-            # Left / right halves alternate; each half fires a triple burst.
             period = 1.0 / f
             on, off = p.get("on", 0.045), p.get("off", 0.04)
             a = _burst(tt, period, 3, on, off)
@@ -108,7 +106,6 @@ class Pattern:
         if self.name == "fr_blue_slow":
             return {"g0": _square(tt, f, 0.5), "g1": _square(tt, f, 0.5, 0.5), "g2": zero, "g3": zero}
         if self.name == "steady_all":
-            # Steady-burn beacon (e.g. a parked unit with "cruise" lights); still emergency-coloured.
             one = np.ones_like(t)
             return {"g0": one, "g1": one, "g2": zero, "g3": zero}
         if self.name == "amber_warning":
@@ -158,11 +155,11 @@ class Camera:
     """Sensor timing: exposure, rolling-shutter readout and the LED PWM carrier."""
 
     exposure_s: float = 1 / 250
-    readout_s: float = 0.0          # 0 -> global shutter
+    readout_s: float = 0.0
     pwm_hz: float = 400.0
     pwm_duty: float = 0.5
     pwm_phase: float = 0.0
-    samples: int = 24               # integration samples per exposure window
+    samples: int = 24
 
 
 def sample_exposure(pattern: Pattern, cam: Camera, t_frame: float, rows: int) -> dict[str, np.ndarray]:

@@ -49,7 +49,7 @@ def test_shared_vehicle_detections_reuses_and_isolates_proposals(tmp_path):
     with shared_vehicle_detections(det1, clip, cache):
         det1.frame_index = 1
         boxes1, scores1, cls1 = det1.yolo(None)
-        boxes1[0, 0] = -999.0  # mutate returned array to verify isolation
+        boxes1[0, 0] = -999.0
         det1.frame_index = 2
         det1.yolo(None)
 

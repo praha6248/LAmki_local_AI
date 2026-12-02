@@ -22,7 +22,6 @@ from typing import Any, Iterator
 
 import numpy as np
 
-# Absolute imports: gvapython loads this file by path, outside its package.
 from ev_pipeline.decider import TemporalDecisionConfig, TrackTemporalDecider, expand_box
 from ev_pipeline.detection import FrameResult
 from ev_pipeline.fps import FpsMeter
@@ -32,7 +31,7 @@ from ev_pipeline.ov_runtime import StudentEmbedder
 from ev_pipeline.variants import EdgeConfig
 
 ALLOWED_ROI_LABELS: frozenset[str] = frozenset({"", "vehicle", "car", "motorcycle", "bus", "truck"})
-LIGHTBAR_LABEL = ""  # unlabeled box: its text would cover the vehicle label just above
+LIGHTBAR_LABEL = ""
 
 
 class GvaTemporalDecider:
@@ -104,15 +103,10 @@ class GvaTemporalDecider:
         self._last_ts = time.perf_counter()
         self.emergency_frames = 0
         self.writer = JsonMetadataWriter(json_out, video={"stream_id": stream_id, "fps": self.fps}) if json_out else None
-        # Optional per-frame track states (JSON Lines) for the desktop app's live view.
         self.emergency_threshold = edge_cfg.emergency_threshold
         self.tracks_file = open(tracks_out, "w", encoding="utf-8", buffering=1) if tracks_out else None
-        # gvapython has no end-of-stream hook: finish the JSON document when the
-        # element is released or, at the latest, when the interpreter exits.
         atexit.register(self.close)
         if preload_embedder:
-            # Embeddings come from this element (no gvaclassify): compile the embedder now, not on
-            # the first vehicle, so start-up (and the app's warm-up run) covers it too.
             self._ensure_embedder()
 
     def _ensure_embedder(self) -> StudentEmbedder:
@@ -240,11 +234,7 @@ class GvaTemporalDecider:
         alive = {tid for tid, _, _ in tracks}
         self.decider.prune(alive, idx, sampled)
 
-        # IMPORTANT for Zero-Copy (VAMemory): never call frame.data() on unsampled frames
-        # or when no vehicles are present.
         if tracks and self.hsv_flash:
-            # Roof flicker grid of every track on every frame (frames are in system memory here;
-            # the zero-copy mode keeps them on the GPU and skips it).
             with self._mapped(frame) as pixels:
                 bgr = pixels[..., :3] if pixels.ndim == 3 and pixels.shape[2] >= 3 else pixels
                 for tid, box, _ in tracks:
@@ -262,8 +252,6 @@ class GvaTemporalDecider:
             crops: list[np.ndarray] = []
             if need_pixels:
                 with self._mapped(frame) as pixels:
-                    # Handle BGRA/BGRX 4-channel VA-API surfaces transparently. Crops are
-                    # copied because the buffer is unmapped when the block ends.
                     bgr = pixels[..., :3] if pixels.ndim == 3 and pixels.shape[2] >= 3 else pixels
                     for _, box, _ in tracks:
                         r = expand_box(box, size)
@@ -293,7 +281,6 @@ class GvaTemporalDecider:
             timestamp_ms=idx * 1000.0 / self.fps,
             vehicles=detections,
             pipeline_fps=self.meter.current,
-            # The two separate alarms, as in the Python backend's report.
             emergency_vehicle_detected=any(t["emergency_vehicle_detected"] for t in debug.values()),
             warning_lights_detected=any(t["warning_lights_detected"] for t in debug.values()),
         )
@@ -304,7 +291,6 @@ class GvaTemporalDecider:
             frame.add_message(json.dumps(payload, separators=(",", ":")))
         if self.writer is not None:
             self.writer.write(result)
-            # gst-launch may exit without finalising Python: never keep frames buffered.
             self.writer.flush()
         if self.tracks_file is not None:
             tracks = track_states(debug, visible_track_ids(debug, self.emergency_threshold))

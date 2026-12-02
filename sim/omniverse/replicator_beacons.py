@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from sim.blender.patterns import (  # noqa: E402
+from sim.blender.patterns import (
     COLOURS,
     EMERGENCY_PATTERNS,
     GROUPS,
@@ -74,8 +74,6 @@ def bbox_corners(bbox_xyz: list[float], pos: tuple[float, float, float], yaw_rad
 MANIFEST_COLUMNS = ["id", "split", "weather", "map", "scenario", "vehicle", "ev_lights", "coverage_group", "mp4",
                     "frame_annotations", "yolo_frames", "lamp_reliable", "pattern", "rolling_shutter_ms",
                     "exposure_ms", "pwm_hz", "seq"]
-# Outward offset (m, vehicle frame) of a unit's sphere light by lamp part, so the light is not
-# enclosed by the opaque lamp mesh.
 LIGHT_OFFSET = {"bar": (0.0, 0.0, 0.14), "rear": (-0.12, 0.0, 0.0), "grille": (0.1, 0.0, 0.0),
                 "corner_f": (0.1, 0.0, 0.0), "corner_r": (-0.1, 0.0, 0.0)}
 WEATHERS = ("dzien_slonecznie", "dzien_pochmurno", "zmierzch", "noc", "noc_deszcz")
@@ -89,11 +87,11 @@ def lamp_part(prim_name: str) -> str:
 def add_semantic(prim, label: str) -> None:
     """Attach a semantic ``class`` label (UsdSemantics.LabelsAPI, or the legacy Semantics schema)."""
     try:
-        from pxr import UsdSemantics  # type: ignore[import-not-found]
+        from pxr import UsdSemantics
 
         UsdSemantics.LabelsAPI.Apply(prim, "class").CreateLabelsAttr().Set([label])
-    except Exception:  # noqa: BLE001 - older Kit builds
-        import Semantics  # type: ignore[import-not-found]
+    except Exception:
+        import Semantics
 
         sem = Semantics.SemanticsAPI.Apply(prim, "Semantics")
         sem.CreateSemanticTypeAttr().Set("class")
@@ -116,14 +114,14 @@ def run_replicator(args: argparse.Namespace) -> None:
     Replicator tight 2D boxes ``<id>.boxes.jsonl``, plus ``manifest.csv``.
     """
     os.environ.setdefault("OMNI_KIT_ACCEPT_EULA", "YES")
-    from isaacsim import SimulationApp  # type: ignore[import-not-found]
+    from isaacsim import SimulationApp
 
     sim_app = SimulationApp({"headless": True, "renderer": "RayTracedLighting"})
     try:
         import cv2
-        import omni.replicator.core as rep  # type: ignore[import-not-found]
-        import omni.usd  # type: ignore[import-not-found]
-        from pxr import Gf, Sdf, UsdGeom, UsdLux, UsdShade  # type: ignore[import-not-found]
+        import omni.replicator.core as rep
+        import omni.usd
+        from pxr import Gf, Sdf, UsdGeom, UsdLux, UsdShade
 
         def preview_material(stage, path: str, colour, rough: float):
             mat = UsdShade.Material.Define(stage, path)
@@ -233,10 +231,10 @@ def run_replicator(args: argparse.Namespace) -> None:
                 civs.append((ck, cpos, cyaw))
 
             cam_prim = UsdGeom.Camera.Define(stage, "/World/DashCam")
-            focal = float(rng.uniform(9.0, 16.0))          # 20.955 mm aperture -> ~66-98 deg horizontal FOV
+            focal = float(rng.uniform(9.0, 16.0))
             cam_prim.CreateFocalLengthAttr(focal)
             cam_prim.CreateHorizontalApertureAttr(20.955)
-            cam_prim.CreateVerticalApertureAttr(20.955 * h / w)   # match the render product aspect
+            cam_prim.CreateVerticalApertureAttr(20.955 * h / w)
             cam_prim.CreateClippingRangeAttr(Gf.Vec2f(0.1, 1000.0))
             cam_xf = UsdGeom.XformCommonAPI(cam_prim)
             cam_h = float(rng.uniform(1.2, 1.5))
@@ -251,7 +249,7 @@ def run_replicator(args: argparse.Namespace) -> None:
                     an = rep.AnnotatorRegistry.get_annotator(name, init_params={"colorize": False} if name == "semantic_segmentation" else None)
                     an.attach([rp])
                     extra[name] = an
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     print(f"annotator {name} unavailable: {exc}", flush=True)
 
             clip_id = f"omni_{split}_{clip_idx:05d}"
@@ -273,14 +271,13 @@ def run_replicator(args: argparse.Namespace) -> None:
             else:
                 lane_y, ev_yaw, rel_v = -3.1, float(rng.choice([0.0, math.pi])), -ego_v
             jsonl_lines, box_lines = [], []
-            for _ in range(3):                                  # warm-up: let the RTX accumulation settle
+            for _ in range(3):
                 rep.orchestrator.step(rt_subframes=2)
 
             for fi in range(args.frames):
                 t_s = fi / args.fps
                 ego_x = ego_v * t_s
                 cam_xf.SetTranslate(Gf.Vec3d(ego_x, -1.75, cam_h))
-                # USD cameras look along -Z: rotate X by 90 (look along +Y), then Z by -90 (look along +X).
                 cam_xf.SetRotate(Gf.Vec3f(90.0 + pitch, 0.0, -90.0 + yaw_c))
                 d = max(6.0, start_d + rel_v * t_s) if scenario != "parked" else max(5.0, start_d + rel_v * t_s)
                 pos = (ego_x + d + 0.5 * (ameta["bbox_xyz"][3] - ameta["bbox_xyz"][0]), lane_y, 0.0)
@@ -309,14 +306,14 @@ def run_replicator(args: argparse.Namespace) -> None:
                         cv2.imwrite(str(out_dir / "masks" / clip_id / f"{fi:04d}.png"), np.asarray(seg["data"]).astype(np.uint16))
                         if fi == 0:
                             (out_dir / "masks" / clip_id / "labels.json").write_text(json.dumps(seg["info"], default=str))
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception as exc:
                         print(f"mask frame {fi}: {exc}", flush=True)
                 if "bounding_box_2d_tight" in extra:
                     try:
                         bb = extra["bounding_box_2d_tight"].get_data()
                         box_lines.append(json.dumps({"frame": fi, "boxes": np.asarray(bb["data"]).tolist(),
                                                      "info": bb.get("info", {})}, default=str))
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception as exc:
                         print(f"boxes frame {fi}: {exc}", flush=True)
 
                 gf_cam = UsdGeom.Camera(cam_prim).GetCamera()
@@ -330,7 +327,7 @@ def run_replicator(args: argparse.Namespace) -> None:
                     for g, units in ameta["lamp_groups"].items():
                         for u in units:
                             lb = project_bbox_norm(bbox_corners(u["bbox_xyz"], pos, ev_yaw), vp)
-                            if lb is not None:     # no occlusion test here (see masks for visibility)
+                            if lb is not None:
                                 lamps.append({"part": lamp_part(u["prim_name"]), "group": g, "xyxy_norm": lb,
                                               "lights_active": active, "emitting": levels[g] > 0.15})
                     objs.append({"cls": ameta["vehicle_class"], "track_id": 1, "xyxy_norm": vbox,
@@ -367,7 +364,6 @@ def run_replicator(args: argparse.Namespace) -> None:
                                   "frame_annotations": str(rel_dir / f"{clip_id}.jsonl"), "yolo_frames": 0,
                                   "lamp_reliable": True, "pattern": pat.name, "rolling_shutter_ms": 0.0,
                                   "exposure_ms": round(exposure * 1000, 3), "pwm_hz": sensor_cam.pwm_hz, "seq": clip_id})
-            # Write the manifest after every clip so a crash keeps the finished clips usable.
             with open(args.out / "manifest.csv", "w", newline="", encoding="utf-8") as fh:
                 wr = csv.DictWriter(fh, fieldnames=MANIFEST_COLUMNS)
                 wr.writeheader()
