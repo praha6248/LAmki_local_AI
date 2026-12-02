@@ -5,6 +5,23 @@ Code: `sim/blender/` (README), `sim/omniverse/` (README). Data: `dataset_syntety
 `reports/overnight_20261202_render/` (feature comparison JSON, `evaluate_carla` JSONs, contact sheet,
 the job scripts). Model defaults and weights are unchanged. All evaluations use the default `tcn_lab`.
 
+> **Update 2026-12-02 07:30 (main session, after review).** Read the sections below with these corrections:
+> * **The `blender_v1` twins are not pixel-identical.** `compose.py` drew the look (exposure, haze, bloom,
+>   noise) separately for the lights-off variant, so `_off` differs from `_a` in global brightness and contrast
+>   (e.g. mean 127 vs 149, contrast 59 vs 36). The appearance-shortcut finding still holds (the default model
+>   alarms on lights-off clips), but the pairs were not a clean beacon-only test. Fixed in `c0daa0c`: the
+>   `_off` twin shares the look of `_a`; re-composed as `dataset_syntetyczny/blender_v2` (same passes).
+> * **Lamp gain was raised, not lowered**, in v2 (night 0.25–0.9, day 2–6): the user found the v1 beacons
+>   not visible. The over-strong flicker noted in "What is too strong" therefore still applies.
+> * **Photographic mode** (`76315da`): HDR panorama as light and background, a ground plane that re-projects
+>   the photo and catches the shadow and beacon glow, and a textured glTF ambulance (CC BY) with lamp passes.
+>   This addresses "Detection gap" in the next steps. First set: `dataset_syntetyczny/blender_photo_v1`.
+> * **Omniverse ran** after the CARLA server was stopped at 06:12. The first batch wrote no MP4s, so
+>   Codex built a photographic pilot instead (`dataset_syntetyczny/omniverse_foto/pilot_sprinter`). On its
+>   off / weak / strong flash twins, `tcn_lab` alarms in 73 / 73 / 73 % of frames, `tcn2d_grid` in 0 / 0 / 78 %.
+> * Training on the `blender_v2` twins (`tcn_v4`, `tcn2d_v4band`) did not remove the shortcut from the
+>   single-stream model (lights-off false alarms on 12 of 14 extra real clips).
+
 ## TL;DR
 
 * **Pipeline works end to end.** It uses Blender 5.3 (EEVEE, headless), procedural vehicles and five linear
