@@ -242,14 +242,20 @@ wyłączone), więc model, który alarmuje na obu, reaguje na wygląd pojazdu, a
 na błysk. Zbiór można dołożyć do treningu jako kolejne źródło syntetyczne:
 `build_sequences assemble --synthetic-extra ROOT:TRACKS:FEATURES[:WEIGHT]`.
 
-![Bliźniaki z Blendera: ta sama scena ze światłami włączonymi i wyłączonymi](assets/synthetic/blender_twins.jpg)
+![Bliźniaki z Blendera: ta sama klatka ze światłami włączonymi (lewa połowa) i wyłączonymi (prawa połowa); po prawej stronie każdej połowy powiększenie obszaru w żółtej ramce](assets/synthetic/blender_twins.jpg)
+
+Każdy wiersz to ta sama klatka tego samego klipu: lewa połowa ze światłami
+włączonymi, prawa z wyłączonymi; żółta ramka pokazuje powiększony obszar lamp.
+Geometria jest uproszczona (proceduralne bryły), więc zbiór służy głównie do
+kontrolowanych porównań sygnału błysku, a nie do nauki wyglądu pojazdu.
 
 ### Omniverse / OpenUSD
 
 [`sim/omniverse/replicator_beacons.py`](sim/omniverse/replicator_beacons.py)
 eksportuje pojazdy z Blendera do USD i renderuje klipy w Replicatorze (Isaac Sim)
-w tym samym formacie adnotacji co CARLA. Przykładowe klatki zostaną dodane po
-pierwszym udanym renderze.
+w tym samym formacie adnotacji co CARLA. Trwa pilot z teksturowanym modelem karetki
+i fotograficznym tłem z panoramy HDR; przykładowe klatki zostaną dodane, gdy
+różnica między światłami włączonymi i wyłączonymi będzie na nich wyraźnie widoczna.
 
 ## Docker
 
