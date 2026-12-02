@@ -133,13 +133,55 @@ iGPU.
 | Plik w `models/` | Rola | Typowe urządzenie |
 |---|---|---|
 | `yolo11n_vehicle_ft_int8_openvino_model/yolo11n_vehicle_ft.xml` | detektor pojazdów (YOLO11n, INT8) | iGPU |
-| `student_int8.xml` | embedder cropów (destylowany student, INT8) | NPU |
+| `student_int8.xml` | embedder cropów (ResNet18-D + CBAM, destylowany student, INT8) | NPU |
 | `temporal_tcn_lab.xml` | TCN na oknie 16 próbek | CPU / NPU |
 | `lamp_int8_openvino_model/best.xml` | detektor lamp na ROI dachu | iGPU / CPU |
 
 Ścieżki są rozwiązywane w [`ev_pipeline/variants.py`](ev_pipeline/variants.py).
 ROI dachu podawane detektorowi lamp to górne 70 % ramki pojazdu powiększone
 o 15 % (`EmbeddingTemporalDetector._lamp_box`).
+
+## Embedder cropów — ResNet18-D + CBAM
+
+Wygląd pojazdu opisuje mała sieć konwolucyjna, która zamienia crop śladu na
+128-wymiarowy, L2-normalizowany wektor cech
+([`ev_pipeline/models/student.py`](ev_pipeline/models/student.py)). Ten wektor —
+razem z cechami migania — trafia do okna 16 próbek i dalej do TCN-a.
+
+Dwie decyzje architektoniczne wynikają wprost z zadania:
+
+* **ResNet18-D** zamiast zwykłego ResNet18 — wariant „D” zastępuje skrótowy
+  splot 1×1 z krokiem 2 przez średnie pulowanie i splot 1×1, więc małe
+  i oddalone belki świetlne nie wypadają przy zmniejszaniu rozdzielczości.
+* **CBAM** (uwaga kanałowa i przestrzenna) po trzecim i czwartym bloku —
+  kieruje sieć na dach pojazdu. Mapa uwagi przestrzennej z trzeciego bloku jest
+  wyprowadzana na zewnątrz, by móc ją nadzorować w treningu.
+
+Wejście to crop 160×160, a opcjonalna głowa wieloprototypowa (sub-center
+cosine) obsługuje klasy niejednorodne wizualnie, np. oznakowaną i nieoznakowaną
+policję.
+
+### Destylacja z DINOv2
+
+Student uczy się pod nadzorem zamrożonego nauczyciela
+**DINOv2 ViT-B/14** (`vit_base_patch14_dinov2.lvd142m`), który nie bierze
+udziału w inferencji — zostaje po nim tylko lekki `student_int8.xml`
+([`training/train_student.py`](training/train_student.py)).
+
+Sedno polega na asymetrii wejść: **nauczyciel widzi czysty crop 224×224,
+student ten sam crop celowo zepsuty** — rozmyciem, deszczem, nocną gammą
+i kompresją JPEG. Zmuszony dopasować swój embedding do reprezentacji
+nauczyciela, student uczy się odtwarzać czysty opis pojazdu z kiepskiej klatki
+z drogi, a nie zapamiętywać artefaktów konkretnego nagrania.
+
+Funkcja straty składa się z czterech części:
+
+| Składnik | Rola |
+|---|---|
+| entropia krzyżowa (wygładzanie etykiet, wagi klas) | klasyfikacja typu pojazdu |
+| triplet (batch-hard, odległość kosinusowa) | rozsuwanie klas w przestrzeni embeddingów |
+| destylacja (kosinusowa do tokenu CLS DINOv2) | przeniesienie wiedzy nauczyciela |
+| spójność uwagi (mapa CBAM vs. maska błysku z OpenCV) | wskazanie, gdzie patrzeć |
 
 ## Dotrenowanie detektorów YOLO
 
