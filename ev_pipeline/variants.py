@@ -254,6 +254,17 @@ class _BaseEdgeDetector:
             st.active = False
 
 
+def flicker_cells_box(hm: FlickerHeatmap, rel: float = 0.6) -> tuple[int, int, int, int] | None:
+    """Pixel box of the flicker-grid cells whose 1-5 Hz energy is at least ``rel`` of the peak."""
+    rows, cols = np.where(hm.energy >= rel)
+    if not len(rows):
+        return None
+    x1, y1, x2, y2 = hm.rect
+    nr, nc = hm.energy.shape
+    cw, ch = (x2 - x1) / nc, (y2 - y1) / nr
+    return (int(x1 + cols.min() * cw), int(y1 + rows.min() * ch), int(x1 + (cols.max() + 1) * cw), int(y1 + (rows.max() + 1) * ch))
+
+
 class EmbeddingTemporalDetector(_BaseEdgeDetector):
     """Variant A: CNN embedding + flash features + temporal TCN with attention."""
 
@@ -522,6 +533,9 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
                 continue
             rect = expand_box(t.box, size)
             bar = self._lamp_box(frame, t)
+            flicker = self._explain(buf, t.box, rect, size)
+            if bar is None and flicker is not None and flicker.source == "grid":
+                bar = flicker_cells_box(flicker)   # small or unlit-looking beacons: locate them by their 1-5 Hz flicker
             if bar is None and len(buf.flash) >= 3:
                 grid = flicker_mask(list(buf.flash))
                 roof = grid.copy()
@@ -535,7 +549,7 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
                     vehicle_type=VEHICLE_TYPES[buf.vehicle_type],
                     track_id=t.track_id,
                     flash_trace=tuple(buf.trace),
-                    flicker=self._explain(buf, t.box, rect, size),
+                    flicker=flicker,
                 )
             )
         return out
