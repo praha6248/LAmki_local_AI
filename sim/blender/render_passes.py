@@ -41,7 +41,7 @@ from bpy_extras.object_utils import world_to_camera_view
 from mathutils import Euler, Vector
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from vehicles import GROUPS, VEHICLE_CLASS, build_gltf_vehicle, build_street, build_vehicle  # noqa: E402
+from vehicles import GROUPS, VEHICLE_CLASS, build_gltf_vehicle, build_street, build_vehicle
 
 SCENARIOS = ("follow", "oncoming", "parked", "crossing")
 VEHICLES = ("ambulance_van", "police_sedan", "police_van", "fire_truck")
@@ -134,7 +134,7 @@ def setup_world_hdri(path: Path, rot_deg: float, strength: float):
             setattr(world, attr, val)
         except AttributeError:
             pass
-    sun_d = bpy.data.lights.new("sun", "SUN")       # unused: the panorama's sun is extracted by EEVEE
+    sun_d = bpy.data.lights.new("sun", "SUN")
     sun_d.energy = 0.0
     sun = bpy.data.objects.new("sun", sun_d)
     scene.collection.objects.link(sun)
@@ -147,7 +147,7 @@ def panorama_irradiance(img, strength: float) -> float:
     w, h = img.size
     px = np.empty(w * h * 4, np.float32)
     img.pixels.foreach_get(px)
-    rgb = px.reshape(h, w, 4)[..., :3]            # Blender stores rows bottom-up: row 0 is the nadir
+    rgb = px.reshape(h, w, 4)[..., :3]
     lum = rgb @ np.array([0.2126, 0.7152, 0.0722], np.float32)
     lat = (np.arange(h) + 0.5) / h * math.pi - math.pi / 2
     up = lat > 0
@@ -336,7 +336,6 @@ def main() -> None:
     scene.render.motion_blur_shutter = rng.uniform(0.12, 0.35)
     scene.view_settings.view_transform = "Standard"
     im = scene.render.image_settings
-    # Radiance RGBE (.hdr): linear float, readable by OpenCV without OpenEXR support.
     im.file_format = "HDR"
     im.color_mode = "RGB"
 
@@ -388,7 +387,6 @@ def main() -> None:
     jitter = [0.0, 0.0, 0.0]
     for i, (cl, cy, el, ey, _v) in enumerate(motion):
         f = i + 1
-        # Smooth (AR(1)) camera shake: a per-frame white jitter would smear every frame.
         jitter = [0.85 * j + rng.gauss(0, shake * 0.3) for j in jitter]
         cam.location = cl
         cam.rotation_euler = Euler((math.radians(90 + pitch0 + jitter[0]), math.radians(roll0 + jitter[1]),
@@ -397,7 +395,6 @@ def main() -> None:
         cam.keyframe_insert("rotation_euler", frame=f)
         place(ev, el, ey, f)
 
-    # Civilian traffic (labelled as "vehicle").
     civs = []
     n_civ = args.civilians if args.civilians >= 0 else (0 if photo else rng.randint(0, 3))
     T = (args.frames - 1) / args.fps
@@ -409,7 +406,7 @@ def main() -> None:
             ambient_mats.append(parts[k])
         mode = rng.choice(["parked_far_side", "oncoming"]) if scenario not in ("oncoming", "parked") else "parked_far_side"
         if scenario == "crossing" or abs(sparams.get("ev_lane_offset", 0.0)) > 1.0:
-            mode = "parked_far_side"   # the EV occupies the opposite lane: no oncoming traffic through it
+            mode = "parked_far_side"
         x0 = rng.uniform(10, 60) + c * 9
         v = rng.uniform(5, 12)
         for i in range(args.frames):

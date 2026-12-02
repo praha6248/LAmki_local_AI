@@ -171,7 +171,6 @@ def augment(
     """
     b, win, dim = x.shape
     if min_prefix > 0 and min_prefix < win:
-        # Mask left prefix on 25 % of windows to imitate freshly born runtime tracks.
         apply_pref = torch.rand(b, device=x.device) < 0.25
         if apply_pref.any():
             keep_len = torch.randint(min_prefix, win + 1, (b,), device=x.device)
@@ -280,7 +279,7 @@ def train_one(kind: str, train: dict, valid: dict, args: argparse.Namespace, dev
     w_src = np.zeros(n)
     for s in np.unique(src):
         w_src[src == s] = 1.0 / (src == s).sum()
-    w_src[src == SOURCE_IDS["carla"]] *= args.carla_share   # synthetic windows: smaller share than a real source
+    w_src[src == SOURCE_IDS["carla"]] *= args.carla_share
     if "paired_aug" in SOURCE_IDS:
         w_src[src == SOURCE_IDS["paired_aug"]] *= args.paired_share
     pos = train["light"] == 1
@@ -340,7 +339,6 @@ def train_one(kind: str, train: dict, valid: dict, args: argparse.Namespace, dev
             loss = lt + args.w_light * ll_
 
             if args.pair_freeze_weight > 0 and xb_pos_orig is not None and len(xb_pos_orig) > 0:
-                # Contrastive ranking between real flashing emergency tracks and their frozen copies.
                 _, ll_real, _ = model(xb_pos_orig, mb_pos_orig)
                 _, ll_frz, _ = model(freeze(xb_pos_orig, mb_pos_orig, grid_dim=args.grid_dim), mb_pos_orig)
                 rank_loss = F.softplus(args.pair_freeze_margin - (ll_real - ll_frz)).mean()

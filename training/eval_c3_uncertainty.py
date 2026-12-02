@@ -206,14 +206,12 @@ def score_split(models, ref, d: dict, device, thr: float | None, env: np.ndarray
     rng = np.random.default_rng(0)
     rep["buckets_top20"] = {k: bucket_stats(err, v) for k, v in sig.items()}
     rep["buckets_top20"]["random"] = bucket_stats(err, rng.random(len(err)))
-    # Errors by type: false negatives (missed alarms) vs false positives.
     hi_c = np.zeros(len(err), bool)
     hi_c[np.argsort(-sig["combined_lr"])[: max(1, int(0.2 * len(err)))]] = True
     rep["combined_lr_top20_fn_captured"] = round(float((hi_c & (s < thr) & y).sum() / max(1, rep["false_neg"])), 4)
     tp = (s >= thr) & y
     rep["combined_lr_top20_tp_in_caution"] = round(float((hi_c & tp).sum() / max(1, int(tp.sum()))), 4)
     rep["combined_lr_top20_fp_captured"] = round(float((hi_c & (s >= thr) & ~y).sum() / max(1, rep["false_pos"])), 4)
-    # Among predicted alarms only: does uncertainty separate false from true alarms?
     alarm = s >= thr
     fp_mask = alarm & ~y
     rep["alarms"] = {"n": int(alarm.sum()), "precision": round(float((alarm & y).sum() / max(1, int(alarm.sum()))), 4)}
@@ -270,7 +268,7 @@ def main() -> None:
         clips = d["clip"].astype(str)
         mp4 = {c: str(args.data / json.loads((args.tracks / f"{c}.json").read_text())["mp4"])
                for c in set(clips) if (args.tracks / f"{c}.json").exists()}
-        env_cache.update({c: 0.0 for c in set(clips) if c not in mp4})  # stills: excluded from the video metrics
+        env_cache.update({c: 0.0 for c in set(clips) if c not in mp4})
         env = env_for(clips, [mp4.get(c, "") for c in clips])
         rep, thr, lr = score_split(models, ref, d, dev, thr, env, lr, u_alarm)
         if split == "valid":

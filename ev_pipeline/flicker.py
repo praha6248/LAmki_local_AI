@@ -37,7 +37,6 @@ def _cell_means(roi: np.ndarray) -> np.ndarray:
     """Return ``(GRID_DIM,)`` cell means of V, blue and red chroma of a BGR ROI."""
     if roi is None or roi.size == 0 or min(roi.shape[:2]) < 2:
         return np.zeros(GRID_DIM, np.float32)
-    # INTER_AREA down-sampling to (COLS, ROWS) is exactly the per-cell mean.
     small = cv2.resize(roi.astype(np.float32), (COLS * 4, ROWS * 4), interpolation=cv2.INTER_AREA)
     b, g, r = small[..., 0], small[..., 1], small[..., 2]
     v = np.maximum(np.maximum(b, g), r)
@@ -112,7 +111,7 @@ def heatmap_from_window(grids: np.ndarray, mask: np.ndarray | None = None, fps: 
     sig = cur - cur.mean(0, keepdims=True)
     re = np.einsum("tcd,tk->cdk", sig, cos)
     im = np.einsum("tcd,tk->cdk", sig, sin)
-    power = (re**2 + im**2).sum(1) / t  # (cells, K)
+    power = (re**2 + im**2).sum(1) / t
     energy = power.sum(1)
     if g.shape[1] >= 2 * GRID_DIM:
         intra = np.abs(g[:, :GRID_DIM] - g[:, GRID_DIM : 2 * GRID_DIM]).reshape(t, GRID_CELLS, 3).sum(2).mean(0)

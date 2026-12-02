@@ -73,8 +73,8 @@ def describe(x: np.ndarray, m: np.ndarray) -> np.ndarray:
         fl = v[:, EMB:EMB + NF]
         cur = v[:, EMB + NF:EMB + NF + GRID_DIM].reshape(len(v), -1, 3)
         prev = v[:, EMB + NF + GRID_DIM:EMB + NF + 2 * GRID_DIM].reshape(len(v), -1, 3)
-        d = np.abs(cur - prev).mean(axis=1)              # (T, 3)
-        tstd = cur.std(axis=0).mean(axis=0)              # (3,)
+        d = np.abs(cur - prev).mean(axis=1)
+        tstd = cur.std(axis=0).mean(axis=0)
         grid = np.stack([d.mean(0), d.max(0), tstd], axis=1).ravel()
         out[i] = np.concatenate([fl.mean(0), fl.std(0), np.abs(np.diff(fl, axis=0)).mean(0), grid])
     return out
@@ -147,7 +147,6 @@ def main() -> None:
         with open(Path(root) / "manifest.csv", newline="") as fh:
             group = {r["id"]: r["coverage_group"] for r in csv.DictReader(fh)}
         g = np.array([group.get(c, "?") for c in clips])
-        # Sub-domains: lights on vs plain lights-off only; rolling-shutter / amber subsets where present.
         plain = (y == 1) | np.isin(g, ["off_parked", "off_driving"])
         data[f"{name}_plainoff"] = (x[plain], y[plain])
         for sub, on_groups, off_groups in (("gs", ["active"], ["off_parked", "off_driving"]),
@@ -182,7 +181,6 @@ def main() -> None:
             continue
         sc = StandardScaler().fit(xs)
         clf = LogisticRegression(max_iter=2000, C=0.5, class_weight="balanced").fit(sc.transform(xs), ys)
-        # In-domain number is a 5-fold cross-validated AUC (by window; optimistic for correlated windows).
         transfer[src] = {dst: auc(yd, clf.decision_function(sc.transform(xd))) for dst, (xd, yd) in data.items()
                          if dst != src and len(yd)}
         from sklearn.model_selection import cross_val_predict

@@ -57,8 +57,8 @@ TARGET_FPS = 15.0
 EMBED_DIM_STUDENT = 128
 SOURCE_IDS = {"matched": 0, "unmatched": 1, "intersection": 2, "still": 3, "carla": 4, "paired_aug": 5}
 CARLA_TYPES = {"policja": 0, "straz_pozarna": 1, "karetki": 2}
-CARLA_MIN_LAMP_FRAC = 0.3    # share of window frames with visible (glowing) lamp units for a light-on label
-CARLA_MIN_BEACON = 0.2       # share of light-on frames with visible lamp units below which a clip counts as weak
+CARLA_MIN_LAMP_FRAC = 0.3
+CARLA_MIN_BEACON = 0.2
 
 
 def carla_beacon_visibility(jsonl: Path) -> float | None:
@@ -440,7 +440,6 @@ def windows_for_track(tr: dict, step: int, stride: int, min_valid: int, window: 
         x = np.zeros((window, dense.shape[1]), np.float32)
         m = np.zeros(window, np.float32)
         seg = dense[s : s + window]
-        # Right-aligned like the runtime buffer: the newest frame is always last.
         x[window - len(seg) :] = seg
         m[window - len(seg) :] = mask[s : s + window]
         if m.sum() >= min_valid:

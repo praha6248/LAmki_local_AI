@@ -103,7 +103,7 @@ def main() -> None:
     logfile = out / "steps.log"
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                         handlers=[logging.StreamHandler(sys.stdout), logging.FileHandler(out / "run.log")])
-    os.environ.setdefault("OCL_ICD_VENDORS", "/nonexistent")   # OpenVINO GPU plugin breaks on the NVIDIA OpenCL ICD
+    os.environ.setdefault("OCL_ICD_VENDORS", "/nonexistent")
     os.environ["PYTHONPATH"] = str(REPO)
 
     lock = open(args.cache / "quality_run.lock", "w")

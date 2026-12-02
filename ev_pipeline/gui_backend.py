@@ -56,7 +56,7 @@ class GuiPipeline:
                     t_draw = time.perf_counter()
                     visible_tracks = visible_track_ids(self.detector.track_debug, self.detector.cfg.emergency_threshold)
                     boxes = [d for d in vehicles if d.track_id in visible_tracks]
-                    raw = frame.copy() if hook is not None else None  # the app draws its own overlay
+                    raw = frame.copy() if hook is not None else None
                     annotate_frame(frame, result, meter.current, meter.average, boxes=boxes)
                     draw = time.perf_counter() - t_draw
                     if sink is not None:

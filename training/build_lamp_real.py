@@ -57,7 +57,6 @@ def build_lamp_dataset(data: Path, out: Path, real_repeat: int = 8) -> dict:
                 (lbl_out / f"rf_{img_p.stem}.txt").write_text("\n".join(lines) + ("\n" if lines else ""))
                 counts[split]["roboflow"] += 1
 
-    # Group real video lamp boxes by (clip_id, mp4, podzial, timestamp_s)
     grouped: dict[tuple[str, str, str, float], list[list[float]]] = defaultdict(list)
     jsonl_path = data / "lampa/wideo/dlugie/lampy_na_klatkach.jsonl"
     for line in jsonl_path.read_text(encoding="utf-8").splitlines():
@@ -68,7 +67,6 @@ def build_lamp_dataset(data: Path, out: Path, real_repeat: int = 8) -> dict:
             continue
         grouped[(r["clip_id"], r["mp4"], r["podzial"], float(r["timestamp_s"]))].append(r["xyxy_norm"])
 
-    # Load manual/tracked vehicle boxes so we also save runtime-matched upper-70% vehicle ROIs
     veh_by_clip: dict[str, list[dict]] = defaultdict(list)
     veh_path = data / "pojazd/wideo/klatki_pojazdow.jsonl"
     if veh_path.exists():
@@ -100,7 +98,6 @@ def build_lamp_dataset(data: Path, out: Path, real_repeat: int = 8) -> dict:
             lbl_text = "\n".join(yolo_lines) + "\n"
             (out / split / "labels" / f"{stem}.txt").write_text(lbl_text)
 
-            # Save runtime-matched upper-70% vehicle crop when a vehicle box is nearby
             vlist = veh_by_clip.get(cid, [])
             crop_saved = False
             if vlist:

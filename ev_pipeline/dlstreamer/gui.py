@@ -31,11 +31,8 @@ from .pipeline import _FPS_LINE, REPO_ROOT, dlstreamer_available
 
 COMPOSE_FILE = REPO_ROOT / "docker-compose.dlstreamer.yml"
 RENDER_NODE = Path("/dev/dri/renderD128")
-# Live view: start only with this much of DL Streamer's output in hand (model start-up is
-# bursty). After that every frame is shown as soon as it is ready, at the video pace or, when
-# DL Streamer is slower than the video (e.g. 1080p60), at its pace - never stop-and-burst.
 LEAD_S = 0.5
-RATE_WINDOW_S = 1.5   # window of DL Streamer's output rate used to pace the live view
+RATE_WINDOW_S = 1.5
 
 
 def docker_available() -> bool:
@@ -97,12 +94,11 @@ class DlsGuiPipeline:
         self.info = f"DL Streamer ({where})  YOLO:{det_device}  student:{app_device}"
         self._name: str | None = None
 
-    # ------------------------------------------------------------------ command
     def _command(self, video: Path, out_dir: Path, json_path: Path, tracks_path: Path, video_path: Path | None) -> tuple[list[str], dict]:
         """Command line and environment that run the DL Streamer CLI on ``video``."""
         env = os.environ.copy()
         if self.runner == "docker":
-            to_c = lambda p: f"/out/{Path(p).name}"  # noqa: E731 - out_dir is mounted at /out
+            to_c = lambda p: f"/out/{Path(p).name}"
             self._name = f"lamki-dls-gui-{uuid.uuid4().hex[:8]}"
             if "RENDER_GID" not in env and RENDER_NODE.exists():
                 env["RENDER_GID"] = str(RENDER_NODE.stat().st_gid)
@@ -110,7 +106,7 @@ class DlsGuiPipeline:
                    "-v", f"{video.parent.resolve()}:/input:ro", "-v", f"{out_dir.resolve()}:/out",
                    "dlstreamer", f"/input/{video.name}"]
         else:
-            to_c = lambda p: str(Path(p).resolve())  # noqa: E731
+            to_c = lambda p: str(Path(p).resolve())
             env["PYTHONPATH"] = f"{REPO_ROOT}:{env['PYTHONPATH']}" if env.get("PYTHONPATH") else str(REPO_ROOT)
             cmd = [sys.executable, "-m", "ev_pipeline", str(video.resolve()), "--backend", "dlstreamer",
                    "--models-dir", str(self.models_dir.resolve())]
@@ -142,7 +138,6 @@ class DlsGuiPipeline:
             return 0.0
         return (n - 1) / (last_t - first_t)
 
-    # ------------------------------------------------------------------ run
     def process(self, video, out_dir=None, write_video: bool = True, realtime: bool = False, json_path: str | None = "",
                 video_path=None, max_frames: int | None = None, prefetch: int = 8, hook=None) -> dict:
         """Run DL Streamer on one video, call ``hook(frame, state)`` per frame and return the run summary."""
@@ -164,7 +159,7 @@ class DlsGuiPipeline:
         for stale in (records_path, tracks_path):
             stale.unlink(missing_ok=True)
 
-        source = VideoSource(video, prefetch=max(prefetch, 32))  # decoding on its own thread
+        source = VideoSource(video, prefetch=max(prefetch, 32))
         info = source.info
         src_fps, total, size = info.fps, info.frame_count, (info.width, info.height)
         lead = max(1, int(round(LEAD_S * src_fps)))
@@ -191,7 +186,7 @@ class DlsGuiPipeline:
         frames = iter(source)
         alert_frames, first_alert, interrupted, playing = 0, None, False, False
         first_record_t = last_record_t = next_t = None
-        arrivals: deque[tuple[float, int]] = deque()   # (time, records so far) over the last seconds
+        arrivals: deque[tuple[float, int]] = deque()
         index = 0
         try:
             while True:
@@ -210,7 +205,7 @@ class DlsGuiPipeline:
                 if not ready:
                     if done and not fresh:
                         break
-                    time.sleep(0.002)   # slower than the video: show the next frame as soon as it is ready
+                    time.sleep(0.002)
                     continue
                 if not playing:
                     playing = done or len(records) - index >= lead
@@ -231,13 +226,11 @@ class DlsGuiPipeline:
                     interrupted = True
                     break
                 if realtime:
-                    # Even frame spacing: the video pace, or just below DL Streamer's current pace
-                    # when it is slower than the video, so frames never arrive in stop-and-burst.
                     pace = self._play_rate(arrivals, src_fps, done)
                     now = time.perf_counter()
                     next_t = (next_t if next_t is not None else now) + 1.0 / pace
                     if next_t < now - 2.0 / pace:
-                        next_t = now   # fell behind: no catch-up burst
+                        next_t = now
                     if next_t > now:
                         time.sleep(next_t - now)
                 index += 1

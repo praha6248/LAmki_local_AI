@@ -25,7 +25,7 @@ from ultralytics import YOLO
 from training.build_sequences import iou
 from training.eval_detector import COCO_VEHICLES, annotated_frames, read_frame
 
-DROP = {"bdd100k": {4, 5}}   # bike, train
+DROP = {"bdd100k": {4, 5}}
 
 
 def link_image_set(src: Path, name: str, split: str, out: Path) -> int:

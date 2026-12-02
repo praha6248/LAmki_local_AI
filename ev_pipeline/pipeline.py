@@ -32,7 +32,7 @@ class PipelineConfig:
     prefetch: int = 8
     hw_decode: bool = False
     encoder: str = "cv2"
-    flicker_heatmap: bool = False  # overlay the per-alarm flicker heatmap (explainability)
+    flicker_heatmap: bool = False
 
 
 @dataclass

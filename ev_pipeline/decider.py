@@ -94,8 +94,6 @@ class TrackBuffer:
     updates: int = 0
     last_seen: int = 0
     trace: deque = field(default_factory=lambda: deque(maxlen=90))
-    # Threshold-free flicker grid of the roof area (flicker.py): one [frame, previous frame] grid
-    # per sample and the strongest 1-5 Hz cell energy of the window (the flicker gate's evidence).
     grids: deque = field(default_factory=lambda: deque(maxlen=WINDOW))
     prev_grid: np.ndarray | None = None
     flicker: float = 0.0
@@ -118,13 +116,10 @@ class TemporalDecisionConfig:
     attack: int = 1
     release: int = 12
     min_updates: int = 4
-    min_samples: int | None = None  # defaults to half of the exported temporal window
+    min_samples: int | None = None
     emergency_threshold: float = 0.85
     warning_lights_threshold: float = 0.55
     buffer_ttl_s: float = 1.0
-    # Flicker gate: the combined and the warning-light alarms need real 1-5 Hz flicker above the
-    # roof (strongest cell energy of the window). tcn_lab alone also fires on emergency vehicles
-    # with the lights off. 0 disables the gate.
     flicker_gate: float = 0.0
 
 
@@ -144,8 +139,6 @@ class TrackTemporalDecider:
         self.feat_dim = int(shape[2].get_length())
         self.flash_dim = self.feat_dim - EMBED_DIM
         self.flash = FlashAnalyzer(extended=(self.flash_dim == NUM_EXTENDED_FLASH_FEATURES))
-        # 6-D models (tcn_lab) were trained on the legacy photometry, as in EmbeddingTemporalDetector
-        # (see flash_legacy.py); the new photometry switches their light alarm off.
         self.legacy_flash = LegacyFlashAnalyzer() if self.flash_dim == NUM_FLASH_FEATURES else None
         self.min_samples = max(1, self.window // 2) if cfg.min_samples is None else cfg.min_samples
         if not 1 <= self.min_samples <= self.window:
@@ -174,7 +167,7 @@ class TrackTemporalDecider:
         """
         if self.legacy_flash is not None:
             feats, mask = self.legacy_flash.analyze(crop)
-            roof_med = 0.0  # the rolling roof baseline is not used by the legacy features
+            roof_med = 0.0
         else:
             buf = self.buffers.get(track_id) if track_id is not None else None
             ref = float(np.median(buf.roof_levels)) if buf is not None and buf.roof_levels else None
@@ -261,7 +254,7 @@ class TrackTemporalDecider:
             buf.masks.append(1.0)
             buf.flash.append(grid)
             buf.trace.append(float(f_vec[:3].sum()))
-            if sum(buf.masks) >= self.min_samples:   # valid (non gap-filled) samples
+            if sum(buf.masks) >= self.min_samples:
                 ready.append(tid)
 
         if not ready:

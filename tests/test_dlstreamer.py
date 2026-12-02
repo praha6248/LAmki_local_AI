@@ -123,7 +123,7 @@ class _GstgvaLikeFrame(_MockVideoFrame):
         self.added: list[tuple[tuple[int, int, int, int], str]] = []
 
     @contextlib.contextmanager
-    def data(self):  # type: ignore[override]
+    def data(self):
         self.data_calls += 1
         self.mapped = True
         try:
@@ -189,24 +189,20 @@ def test_shared_decider_exact_parity_between_python_and_gvapython(tmp_path: Path
         hsv_flash=True,
         json_out=str(json_path),
     )
-    # Match test hysteresis settings so both run identical rules.
     gva.decider.cfg.min_updates = 2
 
     box = (200, 140, 360, 260)
     for idx in range(22):
         img = np.full((480, 640, 3), 75, dtype=np.uint8)
         if (idx // 2) % 2 == 0:
-            img[145:160, 240:320] = (255, 45, 0)  # flashing blue roof bar
+            img[145:160, 240:320] = (255, 45, 0)
         else:
-            img[145:160, 240:320] = (0, 30, 255)  # alternating red roof bar
+            img[145:160, 240:320] = (0, 30, 255)
 
-        # Simulate a 1-frame detector dropout at frame 14: buffer must survive via TTL.
         rois = [] if idx == 14 else [_MockROI(200, 140, 160, 120, obj_id=7, tensors=[_MockTensor(emb_vec)])]
         vf = _MockVideoFrame(img, rois)
         assert gva.process_frame(vf) is True
 
-        # System-memory frames are mapped on every frame for the roof flicker grid
-        # (the zero-copy test below checks that VA memory is never mapped).
         assert vf.data_calls <= 2
 
         sampled = direct.is_sampled_frame(idx)
@@ -224,7 +220,6 @@ def test_shared_decider_exact_parity_between_python_and_gvapython(tmp_path: Path
 
     lines = [json.loads(line) for line in json_path.read_text().splitlines()]
     assert len(lines) == 22
-    # Both separate alarms are reported like in the Python backend, never left null.
     assert all(isinstance(rec["emergency_vehicle_detected"], bool) and isinstance(rec["warning_lights_detected"], bool) for rec in lines)
     active_lines = [rec for rec in lines if rec["emergency_active"]]
     assert len(active_lines) > 0
@@ -330,7 +325,7 @@ def test_gstgva_frame_is_mapped_as_context_manager_and_regions_replaced(tmp_path
     seen_active = False
     for idx in range(24):
         civilian = _MockROI(400, 200, 100, 80, obj_id=9, tensors=[_MockTensor(emb)])
-        roi = _MockROI(100, 80, 160, 120, obj_id=3)  # no tensor: embedded in gvapython from pixels
+        roi = _MockROI(100, 80, 160, 120, obj_id=3)
         frame = _GstgvaLikeFrame(img, [roi, civilian])
         assert gva.process_frame(frame) is True
         assert not frame.mapped
@@ -350,9 +345,7 @@ def test_default_pipeline_matches_python_backend_features(sample_video: Path, al
     assert "gvaclassify" not in gst
     assert '"hsv_flash":true' in gst and '"embed_device":"NPU"' in gst
     assert "gvafpscounter" in gst
-    # 3-channel BGR makes gvadetect swap red and blue in the frame itself.
     assert 'format=BGRx"' in gst and 'format=BGR"' not in gst
-    # Defaults from the DL Streamer parameter sweep (README).
     assert "threshold=0.30" in detect and '"threshold":0.4' in gst and '"flicker_gate":0.03' in gst
     cfg.det_conf, cfg.threshold = 0.5, 0.6
     tuned = build_gst_pipeline(cfg)

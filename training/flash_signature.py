@@ -152,10 +152,7 @@ def signature(grids: np.ndarray, fps: float, top_k: int = 3) -> np.ndarray:
     if t < 16:
         return out
     g = grids.astype(np.float32).reshape(t, ROWS * COLS, len(CHANNELS)).copy()
-    # Half-wave rectify signed chroma channels so blue (B - (R+G)/2) and amber
-    # ((R+G)/2 - B) do not produce identical power spectra |FFT(x)|^2 == |FFT(-x)|^2.
     g[..., 1:] = np.maximum(0.0, g[..., 1:])
-    # Remove slow drift (illumination, box motion) with a ~1 s moving average.
     k = max(3, int(round(fps * 0.8)) | 1)
     pad = np.pad(g, ((k // 2, k // 2), (0, 0), (0, 0)), mode="edge")
     trend = np.cumsum(pad, 0)
@@ -164,8 +161,8 @@ def signature(grids: np.ndarray, fps: float, top_k: int = 3) -> np.ndarray:
     freqs, spec = _band_spectrum(hp.reshape(t, -1), fps)
     spec = spec.reshape(len(freqs), ROWS * COLS, len(CHANNELS))
     band = (freqs >= BAND[0]) & (freqs <= BAND[1])
-    e_cell = spec[band].sum(0)  # (cells, channels)
-    e_chan = np.sort(e_cell, 0)[-top_k:].sum(0)  # energy of the top-k cells per channel
+    e_cell = spec[band].sum(0)
+    e_chan = np.sort(e_cell, 0)[-top_k:].sum(0)
     tot = float(e_chan.sum()) + 1e-9
     out[0] = np.log10(tot + 1e-9)
     out[1:5] = [e_chan[1] / tot, e_chan[2] / tot, e_chan[3] / tot, e_chan[0] / tot]
@@ -188,11 +185,9 @@ def signature(grids: np.ndarray, fps: float, top_k: int = 3) -> np.ndarray:
     s = sig.mean(1)
     s = (s - s.min()) / (np.ptp(s) + 1e-9)
     out[9] = float((s > 0.5).mean())
-    # Pulses per cycle: rising edges through 0.5 per detected cycle.
     rises = int(((s[1:] > 0.5) & (s[:-1] <= 0.5)).sum())
     cycles = max(1e-3, f0 * t / fps)
     out[10] = rises / cycles
-    # Left / right halves of the dominant colour.
     ch = hp[:, :, dom_c].reshape(t, ROWS, COLS)
     left, right = ch[:, :, : COLS // 2].mean((1, 2)), ch[:, :, COLS // 2 :].mean((1, 2))
     el, er = e_cell[:, dom_c].reshape(ROWS, COLS)[:, : COLS // 2].sum(), e_cell[:, dom_c].reshape(ROWS, COLS)[:, COLS // 2 :].sum()
@@ -215,7 +210,6 @@ def signature(grids: np.ndarray, fps: float, top_k: int = 3) -> np.ndarray:
     for n, c in ((17, 1), (18, 2), (19, 3)):
         spc = np.where(band, spec[:, np.argsort(e_cell[:, c])[-top_k:], c].sum(1), 0)
         out[n] = float(freqs[int(np.argmax(spc))])
-    # Frame-to-frame change relative to the 1-8 Hz amplitude (fast pulses / strobe).
     d = np.abs(np.diff(g[:, cells, dom_c], axis=0)).mean()
     out[20] = float(d / (np.sqrt(sb[band].sum() / max(1, band.sum())) + 1e-6))
     return out
@@ -341,7 +335,6 @@ def mine_turn(args: argparse.Namespace) -> None:
         wr.writerow(["rank", "score", "clip", "track", "f0", "f1"])
         for r, (sc, clip, tid, (f0, f1), _, _) in enumerate(cands[: args.top]):
             wr.writerow([r, f"{sc:.3f}", clip, tid, f0, f1])
-    # Strips: 12 frames across the window of each top candidate.
     for r, (sc, clip, tid, (f0, f1), mp4, fps) in enumerate(cands[: args.top]):
         meta = json.loads((args.tracks / f"{clip}.json").read_text())
         boxes = {e["f"]: next((o["box"] for o in e["objs"] if o["id"] == tid), None) for e in meta["frames"]}
@@ -386,7 +379,6 @@ def evaluate(args: argparse.Namespace) -> None:
     print(json.dumps(report["windows"]), json.dumps(report["tracks"]))
     X = {s: np.array([r["sig"] for r in rows if r["split"] == s], np.float32) for s in ("train", "valid", "test")}
     y = {s: np.array([classes.index(r["cls"]) for r in rows if r["split"] == s]) for s in ("train", "valid", "test")}
-    # Class-balanced sample weights (emergency windows dominate).
     cw = {c: len(y["train"]) / (len(classes) * max(1, (y["train"] == c).sum())) for c in range(len(classes))}
     sw = np.array([cw[c] for c in y["train"]])
     models = {
@@ -411,7 +403,6 @@ def evaluate(args: argparse.Namespace) -> None:
             }
             print(f"{name} {split} balanced acc {res[split]['balanced_acc']:.3f}\n{np.array(res[split]['confusion'])}")
         report["results"][name] = res
-    # 5-fold clip-grouped CV across all windows so rare classes (e.g. warning) get full coverage.
     all_X = np.array([r["sig"] for r in rows], np.float32)
     all_y = np.array([classes.index(r["cls"]) for r in rows])
     all_groups = np.array([r["clip"] for r in rows])
@@ -431,7 +422,6 @@ def evaluate(args: argparse.Namespace) -> None:
             "report": classification_report(all_y, oof, labels=present, target_names=[classes[i] for i in present], output_dict=True, zero_division=0),
         }
         print(f"gbdt cv5_by_clip balanced acc {report['results']['gbdt']['cv5_by_clip']['balanced_acc']:.3f}\n{np.array(report['results']['gbdt']['cv5_by_clip']['confusion'])}")
-    # Rule baseline: colour only (blue/red -> emergency, amber -> warning).
     for split in ("valid", "test"):
         if len(y[split]) == 0:
             continue
@@ -444,7 +434,6 @@ def evaluate(args: argparse.Namespace) -> None:
             "balanced_acc": float(balanced_accuracy_score(y[split], pred)),
             "confusion": confusion_matrix(y[split], pred, labels=list(range(len(classes)))).tolist(),
         }
-    # Feature medians per class (train+valid) for the report.
     allx = np.concatenate([X["train"], X["valid"]])
     ally = np.concatenate([y["train"], y["valid"]])
     report["medians"] = {classes[c]: dict(zip(SIG_NAMES, np.median(allx[ally == c], 0).round(3).tolist())) for c in range(len(classes)) if (ally == c).any()}
@@ -574,7 +563,6 @@ def external(args: argparse.Namespace) -> None:
     models["logreg"].fit(X, y, logisticregression__sample_weight=sw)
     models["gbdt"].fit(X, y, sample_weight=sw)
 
-    # Test clips: real test (per clip, labelled tracks only) ...
     clips: list[dict] = []
     by_clip = defaultdict(list)
     for r in rows:
@@ -583,7 +571,6 @@ def external(args: argparse.Namespace) -> None:
     for (clip, cls), rs in sorted(by_clip.items()):
         clips.append({"clip": clip, "source": "real_test", "truth": cls, "sigs": np.array([r["sig"] for r in rs], np.float32),
                       "fallback": False})
-    # ... and the external list.
     win_s, stride_s = args.window_s, args.stride_s
     for r in csv.DictReader(open(args.ext_manifest)):
         truth = "none" if r["light_state"] == "no_visible_lights" else ("turn" if r["klasa"] == "turn_hazard" else "warning")

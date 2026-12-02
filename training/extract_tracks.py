@@ -52,7 +52,7 @@ def main() -> None:
         if target.exists():
             continue
         frames = []
-        model.predictor = None  # reset tracker state between videos
+        model.predictor = None
         results = model.track(
             source=str(args.data / row["plik"]),
             stream=True,

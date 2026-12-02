@@ -134,7 +134,6 @@ class LabelWindow(QMainWindow):
         self.timer.timeout.connect(self.next_frame)
         self.open_clip()
 
-    # --- playback -------------------------------------------------------
     def open_clip(self) -> None:
         """Open the current clip and show its metadata."""
         if self.cap is not None:
@@ -195,7 +194,6 @@ class LabelWindow(QMainWindow):
         self.speed = (self.speed + 1) % len(SPEEDS)
         self.restart_timer()
 
-    # --- labels ---------------------------------------------------------
     def set_label(self, label: str) -> None:
         """Store the label of the current clip and move on."""
         clip = self.clips[self.index]
