@@ -67,3 +67,16 @@ splits.
 Primitive vehicles look like toys next to real cars (YOLO11n detects them only from roughly
 70 px width); buildings are plain boxes; no rain drops / dirt; no lens distortion (labels stay
 exact); haze is a uniform blend, not depth fog.
+
+## Photographic mode (HDR panorama + textured glTF vehicle)
+
+    blender -b --factory-startup -P sim/blender/render_passes.py -- --out OUT/_passes/seq_0201 --seed 201 \
+        --scenario follow --vehicle ambulance_van --hdri german_town_street.hdr --gltf sprinter.glb
+
+The panorama lights the scene and is the background (static camera at its centre, `--hdri-rot` turns
+the road onto +X; 129.2 for Poly Haven *German Town Street*). A large ground plane re-projects the
+panorama as seen from the camera and is modulated by the light it receives, so it carries the
+vehicle's shadow in the base pass and the beacon glow in the group passes. `--gltf` imports a textured
+vehicle (scaled to `--gltf-length`, front turned to +X with `--gltf-yaw`) and adds lamp units at
+roof-bar, rear-corner and grille positions, so the lights on / off twins stay exact. Credit the
+model and panorama authors (e.g. CC BY) next to any rendered set.

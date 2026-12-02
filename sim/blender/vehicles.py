@@ -304,3 +304,50 @@ def build_street(rng: random.Random, wet: bool, night: bool, cross_road: bool):
                 bpy.context.scene.collection.objects.link(lo)
                 ambient_lights.append(lo)
     return ambient_lights, ambient_mats
+
+
+# ----------------------------------------------------------------------------- imported (photographic) vehicles
+
+def build_gltf_vehicle(path: str, cls_kind: str, length_m: float, yaw_deg: float, rng: random.Random,
+                       name: str = "EV", lens_tint=(0.6, 0.65, 0.75)):
+    """Import a textured glTF vehicle, scale it to ``length_m`` with its front along +X and add a lamp rig.
+
+    The model's own beacons are left unlit (they are part of the base pass); the rig adds emissive
+    units at typical positions derived from the bounding box (roof bar behind the windscreen, upper
+    rear corners, grille), so every beacon group still renders as a separate pass.
+    Returns ``(root, LampRig, parts)`` like :func:`build_vehicle`.
+    """
+    from mathutils import Matrix, Vector
+
+    before = set(bpy.data.objects)
+    bpy.ops.import_scene.gltf(filepath=path)
+    new = [o for o in bpy.data.objects if o not in before]
+    tops = [o for o in new if o.parent is None or o.parent not in new]
+    pts = [o.matrix_world @ Vector(c) for o in new if o.type == "MESH" for c in o.bound_box]
+    mn = Vector([min(p[i] for p in pts) for i in range(3)])
+    mx = Vector([max(p[i] for p in pts) for i in range(3)])
+    size = mx - mn
+    s = length_m / max(size.x, size.y)
+    centre = (mn + mx) / 2
+    fix = (Matrix.Rotation(math.radians(yaw_deg), 4, "Z") @ Matrix.Scale(s, 4)
+           @ Matrix.Translation(Vector((-centre.x, -centre.y, -mn.z))))
+    root = bpy.data.objects.new(name, None)
+    bpy.context.scene.collection.objects.link(root)
+    for o in tops:
+        o.matrix_world = fix @ o.matrix_world
+        o.parent = root
+    bpy.context.view_layer.update()
+    pts = [o.matrix_world @ Vector(c) for o in new if o.type == "MESH" for c in o.bound_box]
+    mn = Vector([min(p[i] for p in pts) for i in range(3)])
+    mx = Vector([max(p[i] for p in pts) for i in range(3)])
+    L, W, H = mx.x - mn.x, mx.y - mn.y, mx.z - mn.z
+    rig = LampRig(name, lens_tint)
+    top = mx.z
+    for side, g in ((1, "g0"), (-1, "g1")):
+        for k in range(2):
+            rig.add(g, "bar", (0.22, 0.2, 0.11), (mn.x + 0.68 * L, side * W * (0.12 + 0.17 * k), top + 0.02), root,
+                    light_dir=(0.0, 0.0, 0.1))
+        rig.add(g, "rear", (0.06, 0.2, 0.16), (mn.x + 0.01 * L, side * W * 0.38, top - 0.1), root, light_dir=(-0.3, 0, 0))
+    for side, g in ((1, "g2"), (-1, "g3")):
+        rig.add(g, "grille", (0.04, 0.14, 0.06), (mx.x + 0.02, side * W * 0.15, 0.22 * H), root, light_dir=(0.3, 0, 0))
+    return root, rig, {"dims": (L, W, H), "kind": cls_kind}
