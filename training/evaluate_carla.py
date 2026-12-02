@@ -81,7 +81,7 @@ def main() -> None:
             min_tp = float(parts[7]) if len(parts) >= 8 else 0.0
             configurations[name] = {"temporal": temporal, "detector_model": det, "threshold": float(thr),
                                     "attack": int(attack), "release": int(release), "min_updates": int(min_updates),
-                                    "min_type_prob": min_tp}
+                                    "min_type_prob": min_tp, "min_light_prob": float(parts[8]) if len(parts) >= 9 else 0.0}
     with open(args.carla / "manifest.csv", newline="") as fh:
         rows = [r for r in csv.DictReader(fh) if r["split"] == args.split]
 

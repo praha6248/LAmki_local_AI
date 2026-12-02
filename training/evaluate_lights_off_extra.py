@@ -17,7 +17,7 @@ Usage::
 
     python -m training.evaluate_lights_off_extra --root ../dataset_pobrane/lights_off \
         --models models --out reports/lights_off_extra.json \
-        --custom current:tcn_lab:DET:0.45:1:12:6 [NAME:temporal:det:thr:attack:release:min_updates[:min_type_prob] ...]
+        --custom current:tcn_lab:DET:0.45:1:12:6 [NAME:temporal:det:thr:attack:release:min_updates[:min_type_prob[:min_light_prob]] ...]
 """
 
 from __future__ import annotations
@@ -33,12 +33,13 @@ from training.evaluate_e2e import clip_metrics, run_clip
 
 
 def parse_spec(spec: str) -> tuple[str, dict]:
-    """``NAME:temporal:det:thr:attack:release:min_updates[:min_type_prob]`` -> name, EdgeConfig options."""
+    """``NAME:temporal:det:thr:attack:release:min_updates[:min_type_prob[:min_light_prob]]`` -> name, EdgeConfig options."""
     parts = spec.split(":")
     name, temporal, det, thr, attack, release, min_updates = parts[:7]
     return name, {"temporal": temporal, "detector_model": det, "threshold": float(thr), "attack": int(attack),
                   "release": int(release), "min_updates": int(min_updates),
-                  "min_type_prob": float(parts[7]) if len(parts) >= 8 else 0.0}
+                  "min_type_prob": float(parts[7]) if len(parts) >= 8 else 0.0,
+                  "min_light_prob": float(parts[8]) if len(parts) >= 9 else 0.0}
 
 
 def main() -> None:

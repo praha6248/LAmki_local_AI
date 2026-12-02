@@ -128,7 +128,7 @@ def main() -> None:
         min_tp = float(parts[7]) if len(parts) >= 8 else 0.0
         custom[name] = {"temporal": temporal, "detector_model": det, "threshold": float(thr),
                         "attack": int(attack), "release": int(release), "min_updates": int(min_updates),
-                        "min_type_prob": min_tp}
+                        "min_type_prob": min_tp, "min_light_prob": float(parts[8]) if len(parts) >= 9 else 0.0}
     configurations = custom or {EdgeConfig.temporal: {}}
 
     with open(args.data / "wideo/dlugie/manifest.csv", newline="") as fh:

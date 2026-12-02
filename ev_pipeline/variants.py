@@ -112,6 +112,7 @@ class EdgeConfig:
     emergency_threshold: float = 0.85
     warning_lights_threshold: float = 0.55
     min_type_prob: float = 0.0  # optional gate on p_emergency before combined decision alarm
+    min_light_prob: float = 0.0  # optional gate on p_light: the alarm needs flash evidence on its own, not only a high product
     # Optional second temporal model whose light probability replaces the main model's
     # (composite decision: vehicle type from ``temporal``, flashing from ``light_temporal``).
     # ``temporal="tcn_lab+tcn2d_grid"`` is a shorthand for the same.
@@ -332,7 +333,8 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
     def _update_alarms(self, buf: _TrackBuffer) -> None:
         """Update each alarm from its own evidence."""
         ready_to_alarm = buf.updates >= self.cfg.min_updates
-        gated_score = buf.score if buf.p_emergency >= self.cfg.min_type_prob else 0.0
+        gated = buf.p_emergency >= self.cfg.min_type_prob and buf.p_light >= self.cfg.min_light_prob
+        gated_score = buf.score if gated else 0.0
         self._hysteresis(buf.combined, gated_score, self.cfg.threshold, ready_to_alarm)
         self._hysteresis(buf.emergency, buf.p_emergency, self.cfg.emergency_threshold, True)
         self._hysteresis(buf.warning_lights, buf.p_light, self.cfg.warning_lights_threshold, ready_to_alarm)
