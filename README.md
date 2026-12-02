@@ -230,6 +230,27 @@ Klipy z CARLA wchodzą do treningu wyłącznie przez split `train`, **wybór mod
 odbywa się na realnym `valid`**, a wyniki syntetyczne raportuje się zawsze
 osobno od realnych — domena jest inna.
 
+![Przykładowe klatki z CARLA: wóz strażacki, karetki i radiowóz w różnych warunkach pogodowych](assets/synthetic/carla_examples.jpg)
+
+### Zbliżenia z Blendera (cyfrowe bliźniaki)
+
+[`sim/blender/`](sim/blender/README.md) renderuje proceduralne pojazdy z emisyjnymi
+modułami lamp, różnymi wzorami błysku i opcjonalną symulacją rolling shutter
+(`../dataset_syntetyczny/blender_v1/`, format jak CARLA). Każda scena ma
+**bliźniaka identycznego co do piksela poza lampami** (światła włączone /
+wyłączone), więc model, który alarmuje na obu, reaguje na wygląd pojazdu, a nie
+na błysk. Zbiór można dołożyć do treningu jako kolejne źródło syntetyczne:
+`build_sequences assemble --synthetic-extra ROOT:TRACKS:FEATURES[:WEIGHT]`.
+
+![Bliźniaki z Blendera: ta sama scena ze światłami włączonymi i wyłączonymi](assets/synthetic/blender_twins.jpg)
+
+### Omniverse / OpenUSD
+
+[`sim/omniverse/replicator_beacons.py`](sim/omniverse/replicator_beacons.py)
+eksportuje pojazdy z Blendera do USD i renderuje klipy w Replicatorze (Isaac Sim)
+w tym samym formacie adnotacji co CARLA. Przykładowe klatki zostaną dodane po
+pierwszym udanym renderze.
+
 ## Docker
 
 Trzy niezależne stacki:
