@@ -3,7 +3,7 @@
     python -m src.evd.app                    # start on the "new analysis" screen
     python -m src.evd.app path/to/video.mp4  # analyse this video right away
 
-The desktop app runs variant A with tcn_v6.
+The desktop app runs variant A with tcn_lab.
 Shortcuts: Ctrl+O open video · Space play/pause (results) · Esc cancel analysis.
 """
 from __future__ import annotations
@@ -45,7 +45,7 @@ from ev_pipeline.ov_runtime import core  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 FONTS_DIR = ROOT / "assets" / "fonts"
-MODEL_NAME = "A: tcn_v6"
+MODEL_NAME = "A: tcn_lab"
 VIDEO_EXT = {".mp4", ".avi", ".mov", ".mkv", ".webm", ".m4v"}
 DATASET = Path("/app/dataset") if Path("/app/dataset").exists() else ROOT.parent / "dataset_ujednolicony"
 APP_VERSION = "v.1.0"
@@ -2535,7 +2535,7 @@ class MainWindow(QMainWindow):
 
 def main() -> int:
     """Start the desktop app."""
-    parser = argparse.ArgumentParser(description="Uruchom aLArmki z modelem tcn_v6.")
+    parser = argparse.ArgumentParser(description="Uruchom aLArmki z modelem tcn_lab.")
     parser.add_argument("video", nargs="?", help="nagranie do analizy")
     args = parser.parse_args()
     app = QApplication([sys.argv[0]])

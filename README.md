@@ -6,7 +6,7 @@ warunki naraz: rozpoznano *pojazd* uprzywilejowany **oraz** wykryto na nim *wł�
 świateł nie jest zdarzeniem, podobnie jak migające światło bez pojazdu pod nim.
 
 Oba warunki liczone są osobno, jako dwa niezależne alarmy, więc widać, którego
-brakuje. Aplikacja okienkowa i CLI używają wariantu A z modelem `tcn_v6` (od 2 grudnia 2026; poprzedni `tcn_lab` zostaje w `models/`).
+brakuje. Aplikacja okienkowa i CLI używają wariantu A z modelem `tcn_lab`.
 
 Zakres: wyłącznie samochody na sygnale.
 
@@ -87,7 +87,7 @@ flowchart TD
         GVT --> GVC
     end
 
-    TCN["<b>TCN</b> <code>temporal_tcn_v6</code><br/>okno 16 próbek, 15 Hz, start po 8"]
+    TCN["<b>TCN</b> <code>temporal_tcn_lab</code><br/>okno 16 próbek, 15 Hz, start po 8"]
     DEC["<b>Moduł decyzyjny</b> — histereza, okluzje<br/><code>EmbeddingTemporalDetector</code> / <code>TrackTemporalDecider</code>"]
     AND{"pojazd <b>AND</b> belka<br/>na tym samym śladzie"}
 
@@ -134,7 +134,7 @@ iGPU.
 |---|---|---|
 | `yolo11n_vehicle_ft_int8_openvino_model/yolo11n_vehicle_ft.xml` | detektor pojazdów (YOLO11n, INT8) | iGPU |
 | `student_int8.xml` | embedder cropów (ResNet18-D + CBAM, destylowany student, INT8) | NPU |
-| `temporal_tcn_v6.xml` | TCN na oknie 16 próbek (domyślny; `temporal_tcn_lab.xml` poprzedni) | CPU / NPU |
+| `temporal_tcn_lab.xml` | TCN na oknie 16 próbek | CPU / NPU |
 | `lamp_int8_openvino_model/best.xml` | detektor lamp na ROI dachu | iGPU / CPU |
 
 Ścieżki są rozwiązywane w [`ev_pipeline/variants.py`](ev_pipeline/variants.py).

@@ -88,7 +88,7 @@ def hull_box(grid: np.ndarray, rect: tuple[int, int, int, int]) -> tuple[int, in
 
 @dataclass
 class EdgeConfig:
-    """Model paths, runtime options, and tuned alarm thresholds for tcn_v6 (tcn_lab: temporal="tcn_lab", threshold 0.45, attack 1, min_updates 4)."""
+    """Model paths, runtime options, and tuned alarm thresholds for tcn_lab."""
 
     models_dir: Path = Path("models")
     detector_device: str = "GPU,CPU"
@@ -96,10 +96,10 @@ class EdgeConfig:
     temporal_device: str = "CPU"
     detect_every: int = 1
     det_conf: float = 0.2
-    threshold: float = 0.80
-    attack: int = 2
+    threshold: float = 0.45
+    attack: int = 1
     release: int = 12
-    temporal: str = "tcn_v6"
+    temporal: str = "tcn_lab"
     sample_fps: float = 15.0
     embed_batch: int = 8
     max_tracks: int = 16
@@ -107,7 +107,7 @@ class EdgeConfig:
     lamp_every: int = 3
     lamp_conf: float = 0.25
     detector_model: str = "yolo11n_vehicle_ft_int8_openvino_model/yolo11n_vehicle_ft.xml"
-    min_updates: int = 6   # temporal decisions a track needs before it may raise an alarm
+    min_updates: int = 4   # temporal decisions a track needs before it may raise an alarm
     min_samples: int | None = None  # defaults to half of the exported temporal window
     emergency_threshold: float = 0.85
     warning_lights_threshold: float = 0.55
