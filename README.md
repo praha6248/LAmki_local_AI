@@ -231,8 +231,10 @@ docker compose -f docker-compose.evd.yml -f docker-compose.linux.yml -f docker-c
 
 Aplikacja okienkowa analizuje nagrania wyłącznie przez DL Streamer. W kontenerze `evd` wtyczki
 DL Streamer są w obrazie; uruchomiona natywnie korzysta z kontenera `dlstreamer` (wymaga Dockera).
-Nagranie wybiera się w oknie aplikacji. W kontenerze widoczne są katalogi `data/` i `test_videos/`
-repozytorium oraz zbiór `../dataset_ujednolicony` (jako `/app/dataset`).
+Nagranie wybiera się w oknie aplikacji (przeciągnięcie pliku albo okno wyboru). Na Linuksie nakładka
+`docker-compose.gui-linux.yml` montuje katalog domowy oraz `/media` i `/mnt` pod tymi samymi ścieżkami
+(tylko do odczytu), więc można otworzyć dowolne nagranie z komputera, np. `~/Pobrane/film.mp4`.
+Widoczne są też `data/` i `test_videos/` repozytorium oraz zbiór `../dataset_ujednolicony` (`/app/dataset`).
 
 Na Windows aplikację uruchamiają `scripts/run_app.bat` i
 `scripts/run_app_docker.bat`; wariant Docker wymaga Docker Desktop z WSLg.

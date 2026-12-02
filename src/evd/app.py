@@ -434,9 +434,15 @@ class Worker(QObject):
         self.key = key
 
     def preload(self, opts: dict) -> None:
-        """Check DL Streamer when the app starts."""
+        """Check DL Streamer and warm it up when the app starts.
+
+        One short run on a synthetic clip compiles YOLO (GPU), the embedder (NPU) and the TCN
+        into the OpenVINO cache, so the first analysis starts without that delay.
+        """
         try:
             self._load(opts)
+            self.status.emit("loading", "Rozgrzewanie modeli…")
+            self.pipeline.warmup()
             self.status.emit("ready", self.pipeline.info)
         except Exception as e:  # noqa: BLE001
             self.status.emit("ready", f"{type(e).__name__}: {e}")  # run() will retry and report the error
@@ -790,8 +796,12 @@ class Player(QWidget):
         self.aspect_fit = False   # True: video height follows the width (no bars), capped by ``max_video_h``
         self.max_video_h = 10_000
         self._home = None         # (layout, index, stretch) while the player is full screen
+        # Playback follows the wall clock (precise timer, late frames skipped without decoding),
+        # so videos play at their real pace instead of slowing down and stuttering.
         self.timer = QTimer(self)
-        self.timer.timeout.connect(self._tick)
+        self.timer.setTimerType(Qt.PreciseTimer)
+        self.timer.timeout.connect(self._on_timer)
+        self._clock: tuple[float, int] | None = None   # (start time, start frame) of the running playback
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
@@ -918,6 +928,8 @@ class Player(QWidget):
         self.cap.set(cv2.CAP_PROP_POS_FRAMES, max(0, idx))
         self.index = max(0, idx) - 1
         self._tick(advance_only=True)
+        if self.timer.isActive():
+            self._clock = (time.perf_counter(), self.index)
 
     def seek_time(self, t: float) -> None:
         """Jump to a time in seconds."""
@@ -937,7 +949,7 @@ class Player(QWidget):
         elif self.cap is not None:
             if self.index >= self._count() - 1:
                 self.seek_frame(0)
-            self.timer.start(int(1000 / (self.log.fps * self.speed)))
+            self._start_timer()
             self._play_icon(False)
 
     def pause(self) -> None:
@@ -953,7 +965,7 @@ class Player(QWidget):
             act.setChecked(act.text() == f"{speed:g}×".replace(".", ","))
         self.btn_speed.setText(f"{self.speed:g}×".replace(".", ","))
         if self.timer.isActive():
-            self.timer.start(int(1000 / (self.log.fps * self.speed)))
+            self._start_timer()
 
     def _fullscreen(self) -> None:
         """Show only the video (with its control bar) full screen; Esc, F or a double click returns."""
@@ -993,6 +1005,24 @@ class Player(QWidget):
             self.seek_frame(int(self.index + (5 if k == Qt.Key_Right else -5) * self.log.fps))
         else:
             super().keyPressEvent(e)
+
+    def _start_timer(self) -> None:
+        """Start playback at the video pace (times the playback speed) from the current frame."""
+        self._clock = (time.perf_counter(), self.index)
+        self.timer.start(max(4, int(250 / (self.log.fps * self.speed))))  # four checks per frame
+
+    def _on_timer(self) -> None:
+        """Show the frame due now; frames that are already late are skipped (grabbed, not decoded)."""
+        if self._clock is None or self.log is None:
+            return
+        t0, i0 = self._clock
+        due = i0 + int((time.perf_counter() - t0) * self.log.fps * self.speed)
+        for _ in range(due - self.index - 1):
+            if self.cap is None or not self.cap.grab():
+                break
+            self.index += 1
+        if due > self.index:
+            self._tick()
 
     def _tick(self, advance_only: bool = False) -> None:
         ok, img = self.cap.read() if self.cap is not None else (False, None)

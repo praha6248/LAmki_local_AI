@@ -15,6 +15,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -22,12 +23,19 @@ from collections import deque
 from pathlib import Path
 
 import cv2
+import numpy as np
 
 from ..gui_backend import gui_state
+from ..video_io import VideoSource
 from .pipeline import _FPS_LINE, REPO_ROOT, dlstreamer_available
 
 COMPOSE_FILE = REPO_ROOT / "docker-compose.dlstreamer.yml"
 RENDER_NODE = Path("/dev/dri/renderD128")
+# Live view: start only with this much of DL Streamer's output in hand (model start-up is
+# bursty). After that every frame is shown as soon as it is ready, at the video pace or, when
+# DL Streamer is slower than the video (e.g. 1080p60), at its pace - never stop-and-burst.
+LEAD_S = 0.5
+RATE_WINDOW_S = 1.5   # window of DL Streamer's output rate used to pace the live view
 
 
 def docker_available() -> bool:
@@ -120,6 +128,14 @@ class DlsGuiPipeline:
         proc.terminate()
 
     @staticmethod
+    def _play_rate(arrivals: deque, src_fps: float, done: bool) -> float:
+        """Playback pace: the video's, or 97 % of DL Streamer's recent output rate if that is lower."""
+        if done or len(arrivals) < 2 or arrivals[-1][0] - arrivals[0][0] < 0.5:
+            return src_fps
+        (t0, n0), (t1, n1) = arrivals[0], arrivals[-1]
+        return max(1.0, min(src_fps, 0.97 * (n1 - n0) / (t1 - t0)))
+
+    @staticmethod
     def _rate(n: int, first_t: float | None, last_t: float | None) -> float:
         """Frames per second at which DL Streamer delivered results (not the playback pace)."""
         if not first_t or not last_t or last_t <= first_t or n < 2:
@@ -148,10 +164,10 @@ class DlsGuiPipeline:
         for stale in (records_path, tracks_path):
             stale.unlink(missing_ok=True)
 
-        cap = cv2.VideoCapture(str(video))
-        src_fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-        size = (int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+        source = VideoSource(video, prefetch=max(prefetch, 32))  # decoding on its own thread
+        info = source.info
+        src_fps, total, size = info.fps, info.frame_count, (info.width, info.height)
+        lead = max(1, int(round(LEAD_S * src_fps)))
 
         cmd, env = self._command(video, out_dir, records_path, tracks_path, video_path)
         proc = subprocess.Popen(cmd, cwd=REPO_ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -172,43 +188,59 @@ class DlsGuiPipeline:
         records_tail, tracks_tail = _JsonlTail(records_path), _JsonlTail(tracks_path)
         records: list[dict] = []
         tracks_by_frame: dict[int, list] = {}
-        alerts: list[bool] = []
-        interrupted = False
-        first_record_t = last_record_t = play_t0 = None
+        frames = iter(source)
+        alert_frames, first_alert, interrupted, playing = 0, None, False, False
+        first_record_t = last_record_t = next_t = None
+        arrivals: deque[tuple[float, int]] = deque()   # (time, records so far) over the last seconds
         index = 0
         try:
             while True:
                 fresh = records_tail.read()
+                records += fresh
                 if fresh:
                     last_record_t = time.perf_counter()
                     first_record_t = first_record_t or last_record_t
-                records += fresh
+                    arrivals.append((last_record_t, len(records)))
+                    while arrivals and arrivals[0][0] < last_record_t - RATE_WINDOW_S:
+                        arrivals.popleft()
                 for t in tracks_tail.read():
                     tracks_by_frame[t["frame_index"]] = t["tracks"]
                 done = proc.poll() is not None
-                if index < len(records) and (index in tracks_by_frame or done):
-                    ok, frame = cap.read()
-                    if not ok:
+                ready = index < len(records) and (index in tracks_by_frame or done)
+                if not ready:
+                    if done and not fresh:
                         break
-                    rec = records[index]
-                    alerts.append(bool(rec["emergency_active"]))
-                    first = next((i for i, a in enumerate(alerts) if a), None)
-                    rate = self._rate(len(records), first_record_t, last_record_t)
-                    state = gui_state(index, rec.get("timestamp_ms", index * 1000.0 / src_fps), total, src_fps, size,
-                                      rate, rate, rec, tracks_by_frame.pop(index, []), {}, first)
-                    if hook is not None and not hook(frame, state):
-                        interrupted = True
-                        break
-                    if realtime:
-                        play_t0 = play_t0 or time.perf_counter()
-                        wait = play_t0 + (index + 1) / src_fps - time.perf_counter()
-                        if wait > 0:
-                            time.sleep(wait)
-                    index += 1
-                elif done and not fresh:
+                    time.sleep(0.002)   # slower than the video: show the next frame as soon as it is ready
+                    continue
+                if not playing:
+                    playing = done or len(records) - index >= lead
+                    if not playing:
+                        time.sleep(0.005)
+                        continue
+                frame = next(frames, None)
+                if frame is None:
                     break
-                else:
-                    time.sleep(0.01)
+                rec = records[index]
+                if rec["emergency_active"]:
+                    alert_frames += 1
+                    first_alert = index if first_alert is None else first_alert
+                rate = self._rate(len(records), first_record_t, last_record_t)
+                state = gui_state(index, rec.get("timestamp_ms", index * 1000.0 / src_fps), total, src_fps, size,
+                                  rate, rate, rec, tracks_by_frame.pop(index, []), {}, first_alert)
+                if hook is not None and not hook(frame, state):
+                    interrupted = True
+                    break
+                if realtime:
+                    # Even frame spacing: the video pace, or just below DL Streamer's current pace
+                    # when it is slower than the video, so frames never arrive in stop-and-burst.
+                    pace = self._play_rate(arrivals, src_fps, done)
+                    now = time.perf_counter()
+                    next_t = (next_t if next_t is not None else now) + 1.0 / pace
+                    if next_t < now - 2.0 / pace:
+                        next_t = now   # fell behind: no catch-up burst
+                    if next_t > now:
+                        time.sleep(next_t - now)
+                index += 1
         except BaseException:
             self._stop(proc)
             raise
@@ -217,7 +249,7 @@ class DlsGuiPipeline:
                 self._stop(proc)
             returncode = proc.wait()
             reader.join(timeout=5)
-            cap.release()
+            source.close()
             records_tail.close()
             tracks_tail.close()
             tracks_path.unlink(missing_ok=True)
@@ -226,11 +258,28 @@ class DlsGuiPipeline:
 
         if returncode != 0 and not interrupted:
             raise RuntimeError(f"DL Streamer zakończył się błędem (kod {returncode}):\n" + "\n".join(list(log_tail)[-12:]))
-        n = len(alerts)
-        first = next((i for i, a in enumerate(alerts) if a), None)
+        n = index
         return {
-            "frames": n, "fps": dls_fps[-1] if dls_fps else self._rate(len(records), first_record_t, last_record_t), "src_fps": src_fps, "alert_frames": int(sum(alerts)),
-            "alert_frac": sum(alerts) / n if n else 0.0, "first_alert_s": first / src_fps if first is not None else None,
+            "frames": n, "fps": dls_fps[-1] if dls_fps else self._rate(len(records), first_record_t, last_record_t),
+            "src_fps": src_fps, "alert_frames": alert_frames, "alert_frac": alert_frames / n if n else 0.0,
+            "first_alert_s": first_alert / src_fps if first_alert is not None else None,
             "video": str(video_path) if video_path is not None else None, "json": str(records_path) if keep_json else None,
             "interrupted": interrupted,
         }
+
+    def warmup(self, seconds: float = 1.0) -> float:
+        """Run DL Streamer once on a short synthetic clip; return how long it took.
+
+        The first run compiles YOLO (GPU), the embedder (NPU) and the TCN and stores them in
+        the OpenVINO compile cache, so the first analysis in the app starts quickly.
+        """
+        started = time.perf_counter()
+        with tempfile.TemporaryDirectory(prefix="lamki-warmup-") as tmp:
+            clip = Path(tmp) / "warmup.mp4"
+            writer = cv2.VideoWriter(str(clip), cv2.VideoWriter_fourcc(*"mp4v"), 30.0, (640, 360))
+            rng = np.random.default_rng(0)
+            for _ in range(max(2, int(seconds * 30))):
+                writer.write(rng.integers(0, 255, (360, 640, 3), dtype=np.uint8))
+            writer.release()
+            self.process(clip, Path(tmp) / "out", write_video=False, json_path=None)
+        return time.perf_counter() - started

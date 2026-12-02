@@ -40,6 +40,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # on vehicles with lights off. The Python backend keeps its own defaults (0.20 / 0.45).
 DLS_DET_CONF = 0.30    # gvadetect threshold: drops non-vehicle boxes such as shop fronts
 DLS_THRESHOLD = 0.40   # combined emergency alarm threshold of the temporal decision
+# Colour conversion on all CPU cores (n-threads=0 = automatic): single-threaded videoconvert was
+# the bottleneck on 1080p60 (29.8 FPS for the whole pipeline; 60.3 FPS with all cores).
+VIDEOCONVERT = "videoconvert n-threads=0"
 
 
 @dataclass
@@ -66,6 +69,7 @@ class DlStreamerConfig:
     # Per-frame track states (JSON Lines) for the desktop app; None disables them.
     tracks_out: str | None = None
     tracker: str = "short-term-imageless"
+    min_box: int | None = None  # smallest vehicle box side (pixels) the decision considers; None: 16
     output_video: Path | None = None
     output_json: str | None = None
     display: bool = False
@@ -126,8 +130,8 @@ def _h264_encoder(zero_copy: bool) -> str:
     here would renegotiate VA memory all the way up to the decoder and fail.
     """
     if _gst_has("vah264enc") or not _gst_has("x264enc"):
-        return "vah264enc" if zero_copy else 'videoconvert ! capsfilter caps="video/x-raw,format=NV12" ! vah264enc'
-    return "videoconvert ! x264enc tune=zerolatency speed-preset=veryfast"
+        return "vah264enc" if zero_copy else f'{VIDEOCONVERT} ! capsfilter caps="video/x-raw,format=NV12" ! vah264enc'
+    return f"{VIDEOCONVERT} ! x264enc tune=zerolatency speed-preset=veryfast"
 
 
 def prepare_dlstreamer_student(models_dir: Path, dynamic_out: Path | None = None) -> tuple[Path, int]:
@@ -162,7 +166,7 @@ def _source_chain(source: str, zero_copy: bool) -> str:
         return f'{src} ! vapostproc ! capsfilter caps="video/x-raw(memory:VAMemory)"'
     # BGRx, not BGR: for 3-channel BGR frames gvadetect converts to the model's RGB input in place,
     # which swaps red and blue in the annotated video and in gvapython's flash features.
-    return f'{src} ! videoconvert ! capsfilter caps="video/x-raw,format=BGRx"'
+    return f'{src} ! {VIDEOCONVERT} ! capsfilter caps="video/x-raw,format=BGRx"'
 
 
 def _single_stream_branch(cfg: DlStreamerConfig, shared_instances: bool = False) -> str:
@@ -195,12 +199,15 @@ def _single_stream_branch(cfg: DlStreamerConfig, shared_instances: bool = False)
         "fps": cfg.fps,
         "stream_id": cfg.stream_id,
         "hsv_flash": not cfg.zero_copy,
+        "preload_embedder": not use_classify,
     }
     py_kwargs["threshold"] = cfg.threshold if cfg.threshold is not None else DLS_THRESHOLD
     if cfg.output_json and cfg.output_json != "-":
         py_kwargs["json_out"] = str(frames_path(cfg.output_json).resolve())
     elif cfg.output_json == "-":
         py_kwargs["json_out"] = "-"
+    if cfg.min_box is not None:
+        py_kwargs["min_box"] = int(cfg.min_box)
     if cfg.tracks_out:
         py_kwargs["tracks_out"] = str(Path(cfg.tracks_out).resolve())
 
@@ -258,7 +265,7 @@ def build_gst_pipeline(cfg: DlStreamerConfig) -> str:
         Path(cfg.output_video).parent.mkdir(parents=True, exist_ok=True)
         chain.append(f"{_h264_encoder(cfg.zero_copy)} ! h264parse ! mp4mux ! filesink location={out_mp4} sync={sync}")
     elif cfg.display:
-        chain.append(f"videoconvert ! autovideosink sync={sync}")
+        chain.append(f"{VIDEOCONVERT} ! autovideosink sync={sync}")
     else:
         chain.append(f"gvafpscounter ! fakesink sync={sync} async=false")
 
@@ -287,6 +294,7 @@ def build_multistream_gst_pipeline(sources: list[str], base_cfg: DlStreamerConfi
             gva_classify=base_cfg.gva_classify,
             det_conf=base_cfg.det_conf,
             tracker=base_cfg.tracker,
+            min_box=base_cfg.min_box,
             output_json=f"{Path(base_cfg.output_json).stem}_cam{idx}.jsonl" if base_cfg.output_json else None,
             mqtt_address=base_cfg.mqtt_address,
             mqtt_topic=base_cfg.mqtt_topic,

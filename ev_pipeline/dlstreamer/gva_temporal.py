@@ -51,6 +51,7 @@ class GvaTemporalDecider:
         max_tracks: int = 16,
         buffer_ttl_s: float = 1.0,
         hsv_flash: bool = True,
+        preload_embedder: bool = False,
         json_out: str = "",
         tracks_out: str = "",
         stream_id: str = "cam0",
@@ -107,6 +108,21 @@ class GvaTemporalDecider:
         # gvapython has no end-of-stream hook: finish the JSON document when the
         # element is released or, at the latest, when the interpreter exits.
         atexit.register(self.close)
+        if preload_embedder:
+            # Embeddings come from this element (no gvaclassify): compile the embedder now, not on
+            # the first vehicle, so start-up (and the app's warm-up run) covers it too.
+            self._ensure_embedder()
+
+    def _ensure_embedder(self) -> StudentEmbedder:
+        """Compile the student embedder once (NPU/GPU, OpenVINO compile cache)."""
+        if self._embedder is None:
+            self._embedder = StudentEmbedder(
+                self.models_dir / "student_int8.xml",
+                self.embed_device,
+                static_batch=self.embed_batch,
+                max_batch=max(self.embed_batch, self.max_tracks_cfg),
+            )
+        return self._embedder
 
     def _embed_fallback(self, crops: list[np.ndarray]) -> np.ndarray:
         """128-D embeddings of the (expanded) vehicle crops when ``gvaclassify`` attached none.
@@ -115,14 +131,7 @@ class GvaTemporalDecider:
         ``StudentEmbedder`` (same crops, letterbox and NPU/GPU model), so both
         backends feed the TCN identical features.
         """
-        if self._embedder is None:
-            self._embedder = StudentEmbedder(
-                self.models_dir / "student_int8.xml",
-                self.embed_device,
-                static_batch=self.embed_batch,
-                max_batch=max(self.embed_batch, self.max_tracks_cfg),
-            )
-        return self._embedder(crops)
+        return self._ensure_embedder()(crops)
 
     @staticmethod
     def _roi_box(roi: Any, width: int, height: int) -> tuple[int, int, int, int]:
