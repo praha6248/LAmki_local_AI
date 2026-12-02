@@ -30,7 +30,6 @@ def test_load_light_intervals_reads_stany_lamp_reczne(tmp_path):
     intervals_em, active_em = load_light_intervals(tmp_path, labels=tmp_path / "none.csv", include_warning_lights=False)
     assert window_light("ev_209", 0.0, 1.0, intervals_em, active_em) == 0
     assert window_light("ev_191", 0.0, 1.0, intervals_em, active_em) == 0
-    # Amber warning vehicle is negative when include_warning_lights=False, positive when True
     assert window_light("ev_198", 0.0, 1.0, intervals_em, active_em) == 0
     intervals_all, active_all = load_light_intervals(tmp_path, labels=tmp_path / "none.csv", include_warning_lights=True)
     assert window_light("ev_198", 0.0, 1.0, intervals_all, active_all) == 1
@@ -43,11 +42,9 @@ def test_signature_distinguishes_blue_and_amber_flashes():
     pulse = ((np.sin(2 * np.pi * 2.0 * ts) > 0).astype(np.float32))
     grids = np.zeros((t, ROWS * COLS, len(CHANNELS)), dtype=np.float32)
     grids[:, :, 0] = 0.2 + 0.6 * pulse[:, None]
-    # Legacy unrectified encoding: blue = +0.5*pulse, amber = -0.5*pulse
     grids[:, 0, 1] = 0.5 * pulse
     grids[:, 0, 3] = -0.5 * pulse
     sig = signature(grids.reshape(t, -1), fps)
-    # share_blue (idx 1) must clearly exceed share_amber (idx 3 == 0 after rectification)
     assert float(sig[1]) > 0.15
     assert float(sig[3]) < 1e-5
 
@@ -64,7 +61,6 @@ def test_omniverse_bbox_projection_and_patterns():
     assert all(v.shape == (8,) for v in drv.values())
 
     corners = bbox_corners([-2.4, -0.9, 0.0, 2.4, 0.9, 1.6], pos=(0.0, 0.0, -15.0), yaw_rad=0.0)
-    # Simple perspective projection looking down -Z (USD camera space)
     proj = np.array(
         [
             [1.2, 0.0, 0.0, 0.0],
@@ -87,11 +83,10 @@ def test_tune_decision_two_threshold_type_gate():
     rec = {
         "n": 4,
         "boxes": [{1: (0, 0, 10, 10), 2: (20, 20, 30, 30)}] * 4,
-        # (frame, tid, score, p_emergency, p_light)
         "updates": [
-            (0, 1, 0.35, 0.50, 0.70),  # civilian false-positive flicker
+            (0, 1, 0.35, 0.50, 0.70),
             (1, 1, 0.35, 0.50, 0.70),
-            (0, 2, 0.35, 0.92, 0.38),  # true emergency vehicle with subtle beacon
+            (0, 2, 0.35, 0.92, 0.38),
             (1, 2, 0.35, 0.92, 0.38),
         ],
     }

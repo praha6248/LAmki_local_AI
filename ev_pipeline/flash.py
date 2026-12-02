@@ -36,11 +36,10 @@ EXTENDED_FEATURE_NAMES: tuple[str, ...] = FEATURE_NAMES + (
 )
 NUM_EXTENDED_FLASH_FEATURES = len(EXTENDED_FEATURE_NAMES)
 
-# OpenCV hue range is 0..179.
 _HUE_BANDS: tuple[tuple[tuple[int, int], ...], ...] = (
-    ((95, 135),),  # blue
-    ((0, 7), (165, 179)),  # red (wraps around)
-    ((8, 24),),  # orange / amber
+    ((95, 135),),
+    ((0, 7), (165, 179)),
+    ((8, 24),),
 )
 _RING_KERNEL = np.ones((5, 5), dtype=np.uint8)
 
@@ -87,7 +86,6 @@ def _filter_compact_blobs(raw: np.ndarray, cfg: FlashConfig) -> np.ndarray:
             continue
         bw = int(stats[idx, cv2.CC_STAT_WIDTH])
         bh = int(stats[idx, cv2.CC_STAT_HEIGHT])
-        # Since convex_hull_area <= bw * bh, passing box extent guarantees solidity.
         if area >= cfg.min_solidity * (bw * bh):
             keep_lut[idx] = 1
             continue

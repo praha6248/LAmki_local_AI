@@ -58,15 +58,12 @@ class CropDataset(Dataset):
         if self.train and rng.random() < 0.5:
             clean = cv2.flip(clean, 1)
 
-        # Flash attention target and teacher input are computed from the clean crop
-        # before blur, rain or JPEG compression corrupts beacon colours and details.
         _, mask = self.flash.analyze(clean)
         teacher_boxed, _ = letterbox(clean, TEACHER_SIZE)
         teacher = to_tensor(teacher_boxed)
 
         img = clean
         if self.train:
-            # Horizontal flip was already applied symmetrically above; apply photometric/crop noise.
             img = robust_augment(clean, rng)
         boxed, _ = letterbox(img, INPUT_SIZE)
         target = torch.zeros(1, ATT_GRID, ATT_GRID)

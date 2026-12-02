@@ -37,8 +37,8 @@ import yaml
 
 EV_CLASSES = {0, 1, 2}
 LAMP_CLASS = 9
-MIN_VEHICLE_PX = 64          # smaller vehicles give no usable lamp crop
-MAX_DT_S = 0.3               # largest gap between a lamp frame and the vehicle-box frame
+MIN_VEHICLE_PX = 64
+MAX_DT_S = 0.3
 
 
 def roof_roi(box: tuple[int, int, int, int], size: tuple[int, int]) -> tuple[int, int, int, int]:
@@ -118,11 +118,11 @@ def build_real(data: Path, out: Path) -> dict[str, int]:
                 continue
             src = (e.get("source_clip_id", e["clip_id"]), round(float(e.get("source_timestamp_s", e["timestamp_s"])), 2),
                    tuple(e["xyxy_norm"]))
-            if src in seen:          # short clips repeat boxes of the long clips
+            if src in seen:
                 continue
             seen.add(src)
             mp4 = e["mp4"]
-            if "source_clip_id" in e:        # a short clip without its own vehicle boxes: use the long source clip
+            if "source_clip_id" in e:
                 mp4 = next((m for m in vehicles if Path(m).stem == e["source_clip_id"]), mp4)
                 ts = float(e["source_timestamp_s"])
             else:

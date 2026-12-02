@@ -57,7 +57,7 @@ def clips_of(data: Path, split: str, labels: dict[str, str] | None = None) -> li
 def record(args: argparse.Namespace) -> None:
     """Run the detector and log every temporal update and the track boxes."""
     cfg = EdgeConfig(models_dir=args.models, detector_device="CPU", embed_device="CPU", temporal=args.temporal,
-                     detector_model=args.detector_model, threshold=2.0)  # threshold > 1: never active, log only
+                     detector_model=args.detector_model, threshold=2.0)
     det = EmbeddingTemporalDetector(cfg)
     out = {}
     for cid, rel, kind in clips_of(args.data, args.split)[: args.max_clips or None]:
@@ -70,7 +70,7 @@ def record(args: argparse.Namespace) -> None:
                 det.detect(frame)
                 boxes.append({tid: tuple(map(float, d["box"])) for tid, d in det.track_debug.items()})
                 for tid, d in det.track_debug.items():
-                    if d["updates"] > seen.get(tid, 0):   # a new temporal decision of this track
+                    if d["updates"] > seen.get(tid, 0):
                         seen[tid] = d["updates"]
                         updates.append((i, tid, float(d["score"]), float(d["emergency_prob"]), float(d["light_prob"])))
             fps, size = src.info.fps, (src.info.width, src.info.height)
@@ -93,7 +93,7 @@ def simulate(rec: dict, thr: float, attack: int, release: int, min_updates: int,
     out = []
     for f in range(rec["n"]):
         for tid, s in per_frame.get(f, []):
-            st = state.setdefault(tid, [0, 0, 0, False])   # above, below, updates, active
+            st = state.setdefault(tid, [0, 0, 0, False])
             st[2] += 1
             if s >= thr:
                 st[0], st[1] = st[0] + 1, 0
@@ -165,8 +165,6 @@ def search(args: argparse.Namespace) -> None:
     rows = []
     for params in grid:
         m = metrics(recs, tuple(params), annotations)
-        # Objective: clip recall, penalised by false alarms on ordinary traffic and on
-        # emergency vehicles with lights off (manual labels, if any).
         m["objective"] = (m["clip_recall"] - args.fa_weight * (m["neg_clip_fa"] + m["inactive_fa"])
                           - 0.05 * m["fa_events_per_min"] + 0.1 * m["loc_recall"])
         rows.append((dict(zip(("threshold", "attack", "release", "min_updates", "min_type_prob", "min_light_prob"), map(float, params))), m))

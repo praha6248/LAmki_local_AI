@@ -110,7 +110,6 @@ class TemporalTCN(_Base):
     ) -> None:
         """Build the convolutional encoder."""
         super().__init__(in_dim, grid_dim)
-        # Extra channel: the validity mask itself, so the network knows which frames are padding.
         self.proj = nn.Conv1d(in_dim + 1, width, 1)
         self.blocks = nn.ModuleList(
             nn.Sequential(
@@ -122,7 +121,6 @@ class TemporalTCN(_Base):
             )
             for d in dilations
         )
-        # Temporal difference branch: flicker is a change between frames.
         self.diff = nn.Conv1d(in_dim, width, 2)
         self.attention = TemporalAttention(width)
         self.heads = _Heads(width, num_types)
@@ -188,7 +186,6 @@ class TemporalTwoStreamTCN(_Base):
         self.embed_dim = embed_dim
         self.flash_dim = in_dim - embed_dim
 
-        # Stream 1: visual vehicle-type stream.
         self.type_proj = nn.Sequential(nn.Linear(embed_dim, width), nn.LayerNorm(width), nn.GELU())
         self.type_att = TemporalAttention(width)
         self.type_head = nn.Sequential(
@@ -198,7 +195,6 @@ class TemporalTwoStreamTCN(_Base):
             nn.Linear(width, num_types),
         )
 
-        # Stream 2: dynamic light-flicker TCN stream ((3 or 2) * flash_dim + emb_delta + mask).
         half = self.grid_dim // 2
         if self.grid_dim and (self.grid_dim % 2 or half != GRID_DIM):
             raise ValueError(f"grid_dim must be 2 * {GRID_DIM}, got {self.grid_dim}")
@@ -237,10 +233,10 @@ class TemporalTwoStreamTCN(_Base):
         """
         mm = m.unsqueeze(-1)
         mean = (sig * mm).sum(1, keepdim=True) / mm.sum(1, keepdim=True).clamp_min(1.0)
-        x = ((sig - mean) * mm).transpose(1, 2)  # (B, C, T)
+        x = ((sig - mean) * mm).transpose(1, 2)
         re = x @ self.dft_cos
         im = x @ self.dft_sin
-        power = (re * re + im * im) / x.shape[-1]  # (B, C, K)
+        power = (re * re + im * im) / x.shape[-1]
         per_ch = torch.log1p(power.sum(-1))
         per_k = torch.log1p(power.amax(1))
         return torch.cat([per_ch, per_k], dim=-1)
@@ -248,7 +244,7 @@ class TemporalTwoStreamTCN(_Base):
     def _dynamic_features(self, x_raw: torch.Tensor, x_norm: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
         """Construct strictly photometric + temporal-variation channels ``(B, C_dyn, T)``."""
         m = (mask >= 0.5).to(x_norm.dtype)
-        pair_m = m[:, 1:] * m[:, :-1]  # 1 only where two consecutive slots are both valid
+        pair_m = m[:, 1:] * m[:, :-1]
 
         f = x_norm[..., self.embed_dim :] * m.unsqueeze(-1)
         df = torch.zeros_like(f)
@@ -281,12 +277,10 @@ class TemporalTwoStreamTCN(_Base):
         """Return ``(type_logits, light_logit, light_attention)`` for ``x`` (B, T, D)."""
         x_norm = self.normalize(x, mask)
 
-        # Appearance -> vehicle type
         h_type = self.type_proj(x_norm[..., : self.embed_dim])
         ctx_type, _ = self.type_att(h_type, mask)
         type_logits = self.type_head(ctx_type)
 
-        # Dynamic photometry -> active lights
         h_light = self.light_proj(self._dynamic_features(x, x_norm, mask))
         for block in self.light_blocks:
             h_light = h_light + block(h_light)

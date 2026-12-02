@@ -37,7 +37,6 @@ def _cell_means(roi: np.ndarray) -> np.ndarray:
     """Return ``(GRID_DIM,)`` cell means of V, blue and red chroma of a BGR ROI."""
     if roi is None or roi.size == 0 or min(roi.shape[:2]) < 2:
         return np.zeros(GRID_DIM, np.float32)
-    # INTER_AREA down-sampling to (COLS, ROWS) is exactly the per-cell mean.
     small = cv2.resize(roi.astype(np.float32), (COLS * 4, ROWS * 4), interpolation=cv2.INTER_AREA)
     b, g, r = small[..., 0], small[..., 1], small[..., 2]
     v = np.maximum(np.maximum(b, g), r)
@@ -112,13 +111,46 @@ def heatmap_from_window(grids: np.ndarray, mask: np.ndarray | None = None, fps: 
     sig = cur - cur.mean(0, keepdims=True)
     re = np.einsum("tcd,tk->cdk", sig, cos)
     im = np.einsum("tcd,tk->cdk", sig, sin)
-    power = (re**2 + im**2).sum(1) / t  # (cells, K)
+    power = (re**2 + im**2).sum(1) / t
     energy = power.sum(1)
     if g.shape[1] >= 2 * GRID_DIM:
         intra = np.abs(g[:, :GRID_DIM] - g[:, GRID_DIM : 2 * GRID_DIM]).reshape(t, GRID_CELLS, 3).sum(2).mean(0)
         energy = energy + intra**2
     dom = freqs[power.argmax(1)] if len(freqs) else np.zeros(GRID_CELLS, np.float32)
     return energy.reshape(ROWS, COLS), dom.reshape(ROWS, COLS).astype(np.float32), freqs
+
+
+def flicker_stats(grids: np.ndarray, fps: float = 15.0) -> dict[str, float]:
+    """Training-free flash evidence of a window of grid vectors ``(T, NUM_GRID_FEATURES)``.
+
+    * ``chroma_band``: largest per-cell 1-5 Hz power of the blue + red chroma signals
+      (beacons switch a coloured lamp on and off; an unlit roof stays flat);
+    * ``v_band``: the same for brightness V;
+    * ``band_ratio``: share of the non-DC chroma power that falls in 1-5 Hz, in the
+      cell with the largest ``chroma_band``;
+    * ``intra``: largest per-cell mean absolute chroma change between a frame and the
+      previous video frame (30 fps cue, free of box jitter).
+    """
+    g = np.asarray(grids, np.float32)
+    t = len(g)
+    zero = {"chroma_band": 0.0, "v_band": 0.0, "band_ratio": 0.0, "intra": 0.0}
+    if t < 4:
+        return zero
+    cur = g[:, :GRID_DIM].reshape(t, GRID_CELLS, 3)
+    sig = cur - cur.mean(0, keepdims=True)
+    cos, sin, _ = band_energy_basis(t, fps)
+    band = (np.einsum("tcd,tk->cdk", sig, cos) ** 2 + np.einsum("tcd,tk->cdk", sig, sin) ** 2).sum(2) / t  # (cells, 3)
+    total = (sig ** 2).sum(0)                                                                          # (cells, 3), Parseval: 2x one-sided power
+    chroma_band = band[:, 1] + band[:, 2]
+    k = int(chroma_band.argmax())
+    out = {"chroma_band": float(chroma_band[k]), "v_band": float(band[:, 0].max()),
+           "band_ratio": float(2.0 * chroma_band[k] / (total[k, 1] + total[k, 2] + 1e-9))}
+    if g.shape[1] >= 2 * GRID_DIM:
+        prev = g[:, GRID_DIM:2 * GRID_DIM].reshape(t, GRID_CELLS, 3)
+        out["intra"] = float(np.abs(cur[..., 1:] - prev[..., 1:]).sum(2).mean(0).max())
+    else:
+        out["intra"] = 0.0
+    return out
 
 
 def mask_heatmap(masks: list[np.ndarray], trace: list[float] | None = None, fps: float = 15.0) -> tuple[np.ndarray, np.ndarray]:

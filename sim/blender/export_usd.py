@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from sim.blender.vehicles import GROUPS, VEHICLE_CLASS, build_vehicle  # noqa: E402
+from sim.blender.vehicles import GROUPS, VEHICLE_CLASS, build_vehicle
 
 VEHICLE_KINDS: tuple[str, ...] = (
     "ambulance_van",
@@ -102,7 +102,6 @@ def export_all(out_dir: Path, seed: int = 42) -> dict:
         _clear_scene()
         rng = random.Random(seed + idx)
         root, rig, _ = build_vehicle(kind, rng, name="Vehicle")
-        # Replace procedural checker nodes with solid stripe colour so USD PreviewSurface exports cleanly
         for mat in bpy.data.materials:
             if not mat.use_nodes:
                 continue

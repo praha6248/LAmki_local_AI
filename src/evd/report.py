@@ -30,11 +30,11 @@ ALARM_LABELS = {
     "warning_lights_detected": "Światła włączone",
 }
 
-EMERGENCY_MIN_PROB = 0.5      # mean P(emergency type) for a track to count as an emergency vehicle
-ACTIVE_MIN_FRAMES = 3         # frames with an active decision needed for "lights active"
-INACTIVE_MAX_LIGHT = 0.35     # mean P(lights) below which lights are reported as inactive
-MIN_ASSESSED_S = 1.0          # seconds of assessment needed before "inactive" can be reported
-MIN_EVENT_S = 0.5             # shorter non-active tracks are treated as noise
+EMERGENCY_MIN_PROB = 0.5
+ACTIVE_MIN_FRAMES = 3
+INACTIVE_MAX_LIGHT = 0.35
+MIN_ASSESSED_S = 1.0
+MIN_EVENT_S = 0.5
 
 
 def canonical_type(t: str | None) -> str | None:
@@ -80,7 +80,7 @@ class AnalysisLog:
         self.fps = 30.0
         self.total_frames = 0
         self.size = (0, 0)
-        self.frames: list[list[dict]] = []   # overlay objects per frame index
+        self.frames: list[list[dict]] = []
         self.tracks: dict[int, _TrackAgg] = {}
         self.outputs: dict = {}
         self.alarms: dict[str, list[dict[str, float]]] = {}

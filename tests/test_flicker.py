@@ -28,7 +28,7 @@ def test_grid_shape_and_static_previous():
 
 def test_heatmap_locates_flashing_cell():
     box = (100, 100, 300, 200)
-    frames = [_frame(i % 4 < 2) for i in range(16)]  # 3.75 Hz at 15 fps
+    frames = [_frame(i % 4 < 2) for i in range(16)]
     grids = np.stack([flicker_grid(f, p, box) for f, p in zip(frames, [None] + frames[:-1])])
     energy, freq, _ = heatmap_from_window(grids)
     assert energy.shape == (ROWS, COLS)

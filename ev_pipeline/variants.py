@@ -18,11 +18,11 @@ from .detection import Detection, FlickerHeatmap, clip_box
 from .edge import WINDOW
 from .flash import NUM_EXTENDED_FLASH_FEATURES, NUM_FLASH_FEATURES, FlashAnalyzer
 from .flash_legacy import LegacyFlashAnalyzer
-from .flicker import NUM_GRID_FEATURES, TOP_FRACTION, flicker_grid, heatmap_from_window, mask_heatmap
+from .flicker import NUM_GRID_FEATURES, TOP_FRACTION, flicker_grid, flicker_stats, heatmap_from_window, mask_heatmap
 from .labels import CIVILIAN, VEHICLE_TYPES
 from .ov_runtime import StudentEmbedder, YoloDetector, compile_with_fallback
 
-if TYPE_CHECKING:  # ByteTrack pulls in ultralytics/PyTorch; the DL Streamer path does not need it
+if TYPE_CHECKING:
     from .tracking import Track
 
 log = logging.getLogger(__name__)
@@ -30,7 +30,6 @@ log = logging.getLogger(__name__)
 _MEAN = np.array([0.485, 0.456, 0.406], np.float32) * 255.0
 _STD = np.array([0.229, 0.224, 0.225], np.float32) * 255.0
 GRID = 32
-# Rows of the accumulation grid covering the roof band of the expanded crop.
 ROOF_ROWS = 12
 
 
@@ -110,17 +109,18 @@ class EdgeConfig:
     lamp_every: int = 3
     lamp_conf: float = 0.25
     detector_model: str = "yolo11n_vehicle_ft_int8_openvino_model/yolo11n_vehicle_ft.xml"
-    min_updates: int = 4   # temporal decisions a track needs before it may raise an alarm
-    min_samples: int | None = None  # defaults to half of the exported temporal window
+    min_updates: int = 4
+    min_samples: int | None = None
     emergency_threshold: float = 0.85
     warning_lights_threshold: float = 0.55
-    min_type_prob: float = 0.0  # optional gate on p_emergency before combined decision alarm
-    min_light_prob: float = 0.0  # optional gate on p_light: the alarm needs flash evidence on its own, not only a high product
-    # Optional second temporal model whose light probability replaces the main model's
-    # (composite decision: vehicle type from ``temporal``, flashing from ``light_temporal``).
-    # ``temporal="tcn_lab+tcn2d_grid"`` is a shorthand for the same.
+    min_type_prob: float = 0.0
+    min_light_prob: float = 0.0
     light_temporal: str | None = None
     buffer_ttl_s: float = 1.0  # keep track buffers alive across short ByteTrack occlusions
+    # Training-free flash gate: the alarm also needs 1-5 Hz flicker of the roof grid (ev_pipeline.flicker.flicker_stats).
+    min_flicker: float = 0.0       # 0 disables the gate
+    flicker_stat: str = "intra"   # mean chroma change frame-to-frame per roof cell (best separation on real valid)
+    flicker_debug: bool = False    # compute the flicker statistics even with the gate off (tuning)
     handover_iou: float = 0.3  # a new track id overlapping a recently lost one takes over its buffer and alarm (0 disables)
 
 
@@ -151,10 +151,11 @@ class _TrackBuffer:
     vehicle_type: int = CIVILIAN
     p_emergency: float = 0.0
     p_light: float = 0.0
+    flicker: dict = field(default_factory=dict)
     assessed: bool = False
     updates: int = 0
     last_seen: int = 0
-    box: tuple | None = None   # last tracked box, used to hand the buffer over to a new ByteTrack id
+    box: tuple | None = None
     trace: deque = field(default_factory=lambda: deque(maxlen=90))
 
 
@@ -305,7 +306,6 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
         light_temporal = cfg.light_temporal or light_temporal or None
         self.temporal, _ = compile_with_fallback(cfg.models_dir / f"temporal_{main_temporal}.xml", cfg.temporal_device)
         self.temporal_req = self.temporal.create_infer_request()
-        # Window length is a property of the exported temporal model.
         t_shape = self.temporal.input(0).get_partial_shape()
         self.window = int(t_shape[1].get_length())
         self.feat_dim = int(t_shape[2].get_length())
@@ -313,14 +313,13 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
         self.min_samples = max(1, self.window // 2) if cfg.min_samples is None else cfg.min_samples
         if not 1 <= self.min_samples <= self.window:
             raise ValueError(f"min_samples must be between 1 and {self.window}")
-        # Flicker-grid models append NUM_GRID_FEATURES threshold-free values (see flicker.py).
         self.use_grid = self.flash_dim - NUM_GRID_FEATURES in (NUM_FLASH_FEATURES, NUM_EXTENDED_FLASH_FEATURES)
         base_dim = self.flash_dim - (NUM_GRID_FEATURES if self.use_grid else 0)
         extended = base_dim == NUM_EXTENDED_FLASH_FEATURES
         self.flash = FlashAnalyzer(extended=extended)
-        # 6-D models without a grid (tcn_lab) were trained on the legacy photometry, see flash_legacy.py
         self.legacy_flash = None if extended or self.use_grid else LegacyFlashAnalyzer()
         self.light_head = self._load_light_head(light_temporal) if light_temporal else None
+        self._need_flicker = cfg.min_flicker > 0 or cfg.flicker_debug
         self._prev_frame: np.ndarray | None = None
         self.pool = ThreadPoolExecutor(max_workers=4)
         self.buffers: dict[int, _TrackBuffer] = {}
@@ -363,6 +362,8 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
         """Update each alarm from its own evidence."""
         ready_to_alarm = buf.updates >= self.cfg.min_updates
         gated = buf.p_emergency >= self.cfg.min_type_prob and buf.p_light >= self.cfg.min_light_prob
+        if self.cfg.min_flicker > 0:
+            gated = gated and buf.flicker.get(self.cfg.flicker_stat, 0.0) >= self.cfg.min_flicker
         gated_score = buf.score if gated else 0.0
         self._hysteresis(buf.combined, gated_score, self.cfg.threshold, ready_to_alarm)
         self._hysteresis(buf.emergency, buf.p_emergency, self.cfg.emergency_threshold, True)
@@ -390,7 +391,7 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
         crop, ref = item
         if self.legacy_flash is not None:
             feats, mask = self.legacy_flash.analyze(crop)
-            roof_med = 0.0  # the rolling roof baseline is not used by the legacy features
+            roof_med = 0.0
         else:
             feats, mask, roof_med = self.flash.analyze_with_level(crop, ref_value=ref)
         grid = (cv2.resize(mask.astype(np.float32), (GRID, GRID), interpolation=cv2.INTER_AREA) > 0).astype(np.uint8)
@@ -415,7 +416,7 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
                 region, src = rect, "mask"
             else:
                 return None
-        except Exception:  # explanation must never break detection
+        except Exception:
             log.debug("flicker heatmap failed", exc_info=True)
             return None
         peak = float(energy.max())
@@ -488,7 +489,6 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
                 else None
                 for t in tracks
             ]
-            # Path A (embedding) and path B (photometric flash on CPU) run concurrently.
             t_f0 = time.perf_counter()
             flash_future = self.pool.submit(lambda items: [self._flash_item(it) for it in items], list(zip(crops, refs)))
             t_e0 = time.perf_counter()
@@ -496,7 +496,7 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
             self.timings["type"] = time.perf_counter() - t_e0
             flash = flash_future.result()
             grids = None
-            if self.use_grid or (self.light_head is not None and self.light_head.use_grid):
+            if self.use_grid or self._need_flicker or (self.light_head is not None and self.light_head.use_grid):
                 grids = [flicker_grid(frame, prev_frame, t.box) for t in tracks]
             if self.use_grid:
                 flash = [(np.concatenate([f, g]), grid, rm) for (f, grid, rm), g in zip(flash, grids)]
@@ -512,7 +512,7 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
                 buf = self.buffers[t.track_id]
                 buf.last_seen = index
                 if light is not None and roof_med <= 0:
-                    roof_med = light[k][1]   # legacy main model: roof baseline from the light model's photometry
+                    roof_med = light[k][1]
                 if roof_med > 0:
                     buf.roof_levels.append(roof_med)
                 buf.feats.append(np.concatenate([e, f]))
@@ -522,8 +522,10 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
                 buf.flash.append(grid)
                 if self.use_grid:
                     buf.grids.append(f[-NUM_GRID_FEATURES:])
+                elif self._need_flicker:
+                    buf.grids.append(grids[k])
                 buf.trace.append(float(f[:3].sum()))
-                if sum(buf.masks) >= self.min_samples:   # valid (non gap-filled) samples
+                if sum(buf.masks) >= self.min_samples:
                     ready.append(t.track_id)
             if ready:
                 x = np.zeros((len(ready), self.window, self.feat_dim), np.float32)
@@ -552,6 +554,8 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
                     buf.assessed = True
                     buf.updates += 1
                     buf.score = buf.p_emergency * buf.p_light
+                    if self._need_flicker:
+                        buf.flicker = flicker_stats(np.stack(buf.grids), self.cfg.sample_fps)
                     em = pt[i].copy()
                     em[CIVILIAN] = -1
                     buf.vehicle_type = int(em.argmax())
@@ -566,11 +570,11 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
                     "box": t.box, "det_conf": t.score, "type": VEHICLE_TYPES[buf.vehicle_type] if buf.combined.active else None,
                     "type_conf": buf.score, "score": buf.score, "level": buf.trace[-1] if buf.trace else 0.0,
                     "color": None, "transitions": 0, "flashing": buf.score >= self.cfg.threshold, "alternating": False, "active": buf.combined.active,
-                    # Two independent assessments (shown separately by the GUI).
                     "assessed": buf.assessed, "emergency_type": VEHICLE_TYPES[buf.vehicle_type],
                     "emergency_prob": buf.p_emergency, "light_prob": buf.p_light, "updates": buf.updates,
                     "emergency_vehicle_detected": buf.emergency.active,
                     "warning_lights_detected": buf.warning_lights.active,
+                    "flicker": buf.flicker,
                 }
             if buf is None or not buf.combined.active:
                 continue
@@ -578,11 +582,11 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
             bar = self._lamp_box(frame, t)
             flicker = self._explain(buf, t.box, rect, size)
             if bar is None and flicker is not None and flicker.source == "grid":
-                bar = flicker_cells_box(flicker)   # small or unlit-looking beacons: locate them by their 1-5 Hz flicker
+                bar = flicker_cells_box(flicker)
             if bar is None and len(buf.flash) >= 3:
                 grid = flicker_mask(list(buf.flash))
                 roof = grid.copy()
-                roof[ROOF_ROWS:] = 0  # light bars sit on the roof; lower rows are mostly paint
+                roof[ROOF_ROWS:] = 0
                 bar = hull_box(roof if roof.any() else grid, rect)
             out.append(
                 Detection(

@@ -73,7 +73,6 @@ class CBAM(nn.Module):
         y = x * self.channel(x)
         logits = self.spatial(y)
         y = y * torch.sigmoid(logits)
-        # Residual form keeps the pretrained backbone stable at initialisation.
         return x + y, logits
 
 

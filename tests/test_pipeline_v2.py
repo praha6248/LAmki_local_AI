@@ -34,22 +34,21 @@ MODELS_DIR = Path(__file__).resolve().parents[1] / "models"
 def test_flash_recovers_blown_out_led_core():
     """Saturated white LED core (S=0, V=255) surrounded by a blue halo is counted as blue."""
     crop = np.full((90, 120, 3), 65, dtype=np.uint8)
-    # Faint blue halo around a completely saturated white core.
-    crop[4:18, 42:78] = (200, 90, 0)  # BGR blue halo (moderate saturation, below V threshold alone if dim)
-    crop[7:15, 48:72] = (255, 255, 255)  # blown-out white core: V=255, S=0
+    crop[4:18, 42:78] = (200, 90, 0)
+    crop[7:15, 48:72] = (255, 255, 255)
 
     pure_white = np.full((90, 120, 3), 65, dtype=np.uint8)
-    pure_white[7:15, 48:72] = (255, 255, 255)  # white reflection without coloured halo
+    pure_white[7:15, 48:72] = (255, 255, 255)
 
     fa = FlashAnalyzer()
     feats_led, mask_led = fa.analyze(crop)
     feats_refl, _ = fa.analyze(pure_white)
 
     assert feats_led.shape == (NUM_FLASH_FEATURES,)
-    assert feats_led[0] > 0.02  # blue_share includes the recovered white core
-    assert feats_led[3] > 0.85  # blue_brightness reflects the saturated core
+    assert feats_led[0] > 0.02
+    assert feats_led[3] > 0.85
     assert mask_led[10, 60] == 1
-    assert feats_refl[0] == 0.0  # uncoloured reflection is still rejected
+    assert feats_refl[0] == 0.0
 
 
 def test_flash_extended_left_right_antiphase_and_reference():
@@ -73,7 +72,6 @@ def test_two_stream_tcn_padding_and_openvino_export(tmp_path: Path):
     model = build_temporal("tcn2", in_dim=140, width=64).eval()
     model.set_temperature(1.25, 0.85)
 
-    # Constant frame repeated across a partially padded window: all dynamic deltas must be 0.
     frame = torch.randn(2, 1, 140)
     x = frame.repeat(1, 16, 1)
     m = torch.ones(2, 16)
@@ -81,7 +79,6 @@ def test_two_stream_tcn_padding_and_openvino_export(tmp_path: Path):
     x = x * m.unsqueeze(-1)
 
     dyn = model._dynamic_features(x, model.normalize(x, m), m)
-    # Channels [flash_dim : 3*flash_dim + 1] are df, f_centered, and emb_delta -> all zero on static input.
     fdim = model.flash_dim
     assert torch.allclose(dyn[:, fdim : 3 * fdim + 1, :], torch.zeros_like(dyn[:, fdim : 3 * fdim + 1, :]), atol=1e-5)
 
@@ -137,7 +134,6 @@ def test_two_stream_suppresses_frozen_fpr_under_scarcity():
         for _ in range(n_em_off):
             emb = em_proto + rng.normal(0, 0.15, size=(16, 128)).astype(np.float32)
             emb /= np.linalg.norm(emb, axis=1, keepdims=True) + 1e-6
-            # Steady red/blue body paint without temporal alternation.
             steady = np.broadcast_to(np.array([0.04, 0.03, 0.0, 0.7, 0.65, 0.0], np.float32), (16, 6)).copy()
             steady += rng.normal(0, 0.002, (16, 6)).astype(np.float32)
             xs.append(np.concatenate([emb, steady], axis=1))
@@ -162,7 +158,6 @@ def test_two_stream_suppresses_frozen_fpr_under_scarcity():
             "src": np.zeros(n, np.int64),
         }
 
-    # Scarce lights-off emergency windows in train (only 4 vs 80 active), rich evaluation set.
     train = make_split(80, 4, 120)
     valid = make_split(40, 30, 60)
     device = torch.device("cpu")
@@ -254,13 +249,11 @@ def test_track_buffer_survives_short_occlusion():
     buf.active = True
     det.buffers[7] = buf
 
-    # Missed for 4 frames (< 30-frame TTL at 30 FPS): buffer survives with a gap slot.
     det._prune_and_gap_fill(alive=set(), index=14, sampled=True)
     assert 7 in det.buffers
     assert det.buffers[7].updates == 4
     assert det.buffers[7].active is True
     assert det.buffers[7].masks[-1] == 0.0
 
-    # Missed beyond TTL (> 30 frames): buffer is pruned.
     det._prune_and_gap_fill(alive=set(), index=45, sampled=True)
     assert 7 not in det.buffers

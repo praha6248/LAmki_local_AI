@@ -37,7 +37,7 @@ MODELS = {
 }
 NPU_BUSY = "/sys/class/accel/accel0/device/npu_busy_time_us"
 RC6 = next(iter(glob.glob("/sys/class/drm/card*/gt/gt0/rc6_residency_ms")), None)
-COUNTER_LAG = 0.6  # GuC updates per-client busyness with a delay
+COUNTER_LAG = 0.6
 _ENGINE = re.compile(r"^drm-engine-(\w+):\s+(\d+)\s+ns", re.M)
 
 
@@ -53,7 +53,7 @@ def gpu_engine_ns() -> dict[str, int]:
         if "drm-driver" not in text:
             continue
         cid = re.search(r"drm-client-id:\s+(\d+)", text)
-        if cid and cid.group(1) in seen:  # dup'ed fds share one client
+        if cid and cid.group(1) in seen:
             continue
         if cid:
             seen.add(cid.group(1))
@@ -115,7 +115,6 @@ def bench_models(models_dir: Path, devices: list[str], iters: int) -> list[dict]
             continue
         model = c.read_model(str(path))
         if any(i.get_partial_shape().is_dynamic for i in model.inputs):
-            # The NPU needs static shapes: benchmark one sequence (batch 1).
             model.reshape({i.get_any_name(): [1, *[d.get_length() for d in list(i.get_partial_shape())[1:]]] for i in model.inputs})
         for dev in devices:
             row = {"model": name, "device": dev}
@@ -139,10 +138,10 @@ def bench_models(models_dir: Path, devices: list[str], iters: int) -> list[dict]
                 t_run = time.perf_counter() - t_run
                 time.sleep(COUNTER_LAG)
                 b = snapshot()
-                b["t"] = a["t"] + t_run  # usage relative to the busy loop only
+                b["t"] = a["t"] + t_run
                 row["latency_ms_median"] = round(float(np.median(lat)), 2)
                 row["usage"] = usage(a, b)
-            except Exception as exc:  # unsupported model / device
+            except Exception as exc:
                 row["error"] = str(exc).splitlines()[0][:160]
             rows.append(row)
     return rows
@@ -159,7 +158,6 @@ def run_full(video: Path, repeat: int, extra: list[str]) -> dict:
         "yolo_vehicle": list(detector.yolo.compiled.get_property("EXECUTION_DEVICES")),
         "yolo_lamp": None if detector.lamp is None else list(detector.lamp.compiled.get_property("EXECUTION_DEVICES")),
         "student_embed": list(detector.embed.get_property("EXECUTION_DEVICES")),
-        # main keeps the TCN on the detector; feature/dlstreamer moved it into ``decider``.
         "temporal_tcn_lab": list((getattr(detector, "temporal", None) or detector.decider.temporal).get_property("EXECUTION_DEVICES")),
     }
     samples: list[dict] = []

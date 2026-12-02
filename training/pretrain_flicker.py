@@ -124,7 +124,6 @@ def main() -> None:
             kind = torch.randint(0, 3, (len(idx),), device=device)
             ctx_o = light_context(model, permute_windows(xb, mb, kind), mb)
             loss_o = F.cross_entropy(order_head(ctx_o), kind)
-            # next grid: hide the last valid sample (windows are right aligned, the last slot is the newest one)
             last = mb[:, -1] > 0.5
             mh = mb.clone()
             mh[:, -1] = 0

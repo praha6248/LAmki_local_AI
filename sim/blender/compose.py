@@ -72,7 +72,7 @@ def plan_variants(meta: dict, seed: int) -> list[dict]:
     a, b = rng.choice(em, size=2, replace=False)
 
     def look(rs: bool) -> dict:
-        if rs:      # short exposure + rolling shutter: PWM banding across the lamp rows
+        if rs:
             exposure = rng.uniform(1 / 4000, 1 / 800) if not night else rng.uniform(1 / 1000, 1 / 250)
             readout = rng.uniform(0.012, 0.030)
         else:
@@ -87,8 +87,6 @@ def plan_variants(meta: dict, seed: int) -> list[dict]:
                 "pattern_seed": int(rng.integers(1 << 30))}
 
     look_a = look(False)
-    # The lights-off twin shares every look parameter (exposure, haze, bloom, noise seed) with
-    # variant "a", so the pair differs only in the lamp passes and not in global tone.
     out = [dict(tag="a", pattern=str(a), **look_a), dict(tag="b", pattern=str(b), **look(True)),
            dict(tag="off", pattern="off", **look_a)]
     if seed % 3 == 0:

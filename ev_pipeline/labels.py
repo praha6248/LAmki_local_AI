@@ -14,7 +14,6 @@ CIVILIAN = VEHICLE_TYPES.index("civilian")
 LIGHT_STATES: tuple[str, ...] = ("inactive", "active")
 IGNORE = -100
 
-# Polish class names used in the video manifests and JSONL annotations.
 VIDEO_CLASS_MAP: dict[str, int] = {
     "policja": 0,
     "policja_nieoznakowana": 0,
@@ -28,7 +27,6 @@ VIDEO_CLASS_MAP: dict[str, int] = {
     "pojazdy_rolnicze": 3,
 }
 
-# Road-maintenance / agricultural vehicles with amber warning beacons (not priority emergency vehicles).
 WARNING_VIDEO_CLASSES: frozenset[str] = frozenset(
     {
         "lawety_i_pomoc_drogowa",
@@ -38,11 +36,8 @@ WARNING_VIDEO_CLASSES: frozenset[str] = frozenset(
     }
 )
 
-# EVdet: ["police force", "emergency medical services", "car", "motorcycle",
-#         "fire department", "bus", "rescue vehicle", "truck", "military vehicle"]
 EVDET_CLASS_MAP: dict[int, int] = {0: 0, 1: 2, 2: 4, 3: 4, 4: 1, 5: 4, 6: 3, 7: 4, 8: 3}
 
-# BDD100K: ["car", "truck", "bus", "motor", "bike", "train"]; bikes and trains are dropped.
 BDD_CLASS_MAP: dict[int, int] = {0: 4, 1: 4, 2: 4, 3: 4}
 
 

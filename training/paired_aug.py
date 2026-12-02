@@ -57,7 +57,7 @@ from training.prepare_crops import expand_crop
 
 REMOVE_TOP = 0.8
 REF_PERCENTILE = 25
-REF_SIZE = (64, 48)  # (w, h) of the box-aligned reference patch
+REF_SIZE = (64, 48)
 MIN_RUN = 6
 
 
@@ -67,7 +67,7 @@ def _beacon():
     if not gen.is_dir():
         gen = Path("/home/natalia/Desktop/lamki/generator_syntetyczny")
     sys.path.insert(0, str(gen))
-    import beacon_boost  # noqa: PLC0415
+    import beacon_boost
 
     return beacon_boost
 
@@ -170,7 +170,7 @@ def process_clip(args, meta, jobs, fx, bb, rng_np, sheet: list) -> dict | None:
     cap = cv2.VideoCapture(str(args.data / meta["mp4"]))
     W = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)); H = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     fps = meta["fps"]
-    need: dict[int, list[tuple[int, int]]] = defaultdict(list)  # frame -> [(job, sample)]
+    need: dict[int, list[tuple[int, int]]] = defaultdict(list)
     for j, job in enumerate(jobs):
         for k, f in enumerate(job["frames"]):
             need[f].append((j, k))
@@ -182,7 +182,6 @@ def process_clip(args, meta, jobs, fx, bb, rng_np, sheet: list) -> dict | None:
                         "width": float(v.uniform(0.35, 0.8)), "height": float(v.uniform(0.05, 0.12)),
                         "top": float(v.uniform(0.0, 0.08)), "offset": float(v.uniform(-0.1, 0.1)),
                         "gain": float(v.uniform(0.55, 1.0)), "soften": float(v.uniform(0.5, 1.5)), "night": False}
-    # Pass 1 (remove jobs): box-aligned low-percentile references per chunk of 16 samples.
     patches: dict[tuple[int, int], np.ndarray] = {}
     if any(j["mode"] == "remove" for j in jobs):
         f_idx = 0
@@ -211,7 +210,6 @@ def process_clip(args, meta, jobs, fx, bb, rng_np, sheet: list) -> dict | None:
                         refs[k] = ref
             job["refs"] = refs
         cap = cv2.VideoCapture(str(args.data / meta["mp4"]))
-    # Pass 2: modify the sampled frame and the previous frame, crop, extract.
     ids, frames, boxes, crops, grids, light, vtype, keys = [], [], [], [], [], [], [], []
     prev, f_idx = None, 0
     while True:

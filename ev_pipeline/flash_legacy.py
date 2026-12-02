@@ -35,11 +35,10 @@ FEATURE_NAMES: tuple[str, ...] = (
 )
 NUM_FLASH_FEATURES = len(FEATURE_NAMES)
 
-# OpenCV hue range is 0..179.
 _HUE_BANDS: tuple[tuple[tuple[int, int], ...], ...] = (
-    ((95, 135),),  # blue
-    ((0, 7), (165, 179)),  # red (wraps around)
-    ((8, 24),),  # orange / amber
+    ((95, 135),),
+    ((0, 7), (165, 179)),
+    ((8, 24),),
 )
 
 
@@ -81,7 +80,6 @@ def _adaptive_mask(hsv: np.ndarray, cfg: FlashConfig) -> np.ndarray:
         area = cv2.contourArea(contour)
         pixels = len(contour)
         if pixels < 3:
-            # Contours of 1-2 pixels have zero area; distant beacons look like that.
             if cfg.min_blob_area <= 2:
                 cv2.drawContours(keep, [contour], -1, 1, thickness=cv2.FILLED)
             continue
