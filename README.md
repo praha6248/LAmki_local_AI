@@ -54,7 +54,7 @@ flowchart TD
     DEC["<b>2. Dekodowanie</b><br/>sprzętowe, na iGPU"]
     DET["<b>3. Wykrycie pojazdów</b> — gvadetect<br/>YOLO11n na iGPU"]
     TRK["<b>4. Śledzenie</b> — gvatrack<br/>stały numer każdego pojazdu"]
-    DCZ["<b>5. Decyzja</b> — gvapython<br/>opis wyglądu na NPU, pomiar migania,<br/>model czasowy, alarmy"]
+    DCZ["<b>5. Decyzja</b> — gvapython<br/>opis wyglądu: uczeń ResNet18-D + CBAM na NPU<br/>pomiar migania<br/>model czasowy: TCN na CPU<br/>alarmy"]
     MQ["<b>MQTT</b> (opcjonalnie)<br/>alerty do innych systemów"]
     WM["<b>6. Rysowanie</b> — gvawatermark<br/>ramki tylko przy alarmie"]
     ENC["<b>7. Zapis</b><br/>kodowanie H.264 na iGPU, plik MP4"]
