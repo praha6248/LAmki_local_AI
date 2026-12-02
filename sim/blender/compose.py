@@ -80,14 +80,17 @@ def plan_variants(meta: dict, seed: int) -> list[dict]:
             readout = 0.0
         return {"exposure_s": float(exposure), "readout_s": float(readout), "pwm_hz": float(rng.choice([0, 200, 400, 600, 1000])),
                 "pwm_duty": float(rng.uniform(0.35, 0.8)), "pwm_phase": float(rng.uniform(0, 1)),
-                "lamp_gain": float(rng.uniform(0.06, 0.3) if night else rng.uniform(0.6, 2.5)),
+                "lamp_gain": float(rng.uniform(0.25, 0.9) if night else rng.uniform(2.0, 6.0)),
                 "haze": float(rng.choice([0.0, 0.0, 0.0, rng.uniform(0.08, 0.3)])),
                 "noise": float(rng.uniform(1.0, 2.5) if not night else rng.uniform(2.0, 5.0)),
                 "bloom": float(rng.uniform(0.15, 0.4) if not night else rng.uniform(0.3, 0.8)),
                 "pattern_seed": int(rng.integers(1 << 30))}
 
-    out = [dict(tag="a", pattern=str(a), **look(False)), dict(tag="b", pattern=str(b), **look(True)),
-           dict(tag="off", pattern="off", **look(bool(rng.random() < 0.5)))]
+    look_a = look(False)
+    # The lights-off twin shares every look parameter (exposure, haze, bloom, noise seed) with
+    # variant "a", so the pair differs only in the lamp passes and not in global tone.
+    out = [dict(tag="a", pattern=str(a), **look_a), dict(tag="b", pattern=str(b), **look(True)),
+           dict(tag="off", pattern="off", **look_a)]
     if seed % 3 == 0:
         kind = ["amber_warning", "hazards", rng.choice(["turn_left", "turn_right"]), "switch_on"][(seed // 3) % 4]
         if kind == "switch_on":
