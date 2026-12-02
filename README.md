@@ -257,6 +257,14 @@ w tym samym formacie adnotacji co CARLA. Trwa pilot z teksturowanym modelem kare
 i fotograficznym tłem z panoramy HDR; przykładowe klatki zostaną dodane, gdy
 różnica między światłami włączonymi i wyłączonymi będzie na nich wyraźnie widoczna.
 
+**Kierunek dalszych prac (przy większej ilości czasu):** trening na klipach z
+Omniverse RTX z teksturowanymi modelami pojazdów i fotograficznym tłem. Wymaga to
+najpierw: wyraźniejszego błysku lamp (dziś różnica włączone / wyłączone jest
+słabo widoczna), poprawnych ramek lamp z segmentacji soczewek, ruchomej kamery
+zamiast nieruchomej panoramy i większej liczby modeli pojazdów (licencje CC BY).
+Taki zbiór łączyłby realizm wyglądu z dokładnymi bliźniakami światła, czego nie
+daje ani CARLA, ani uproszczony Blender.
+
 ## Docker
 
 Trzy niezależne stacki:
