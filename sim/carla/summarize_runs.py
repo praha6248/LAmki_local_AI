@@ -57,15 +57,17 @@ def main() -> int:
     for r in rows:
         lines.append("| " + " | ".join([
             r["run"], r["weather"], r["ev"], fmt(r["signal_to_visible"]), fmt(r["visible_to_detection"]) if r["detected"] else "missed",
-            fmt(r["detection_to_green"]), *[fmt(r["green_before"].get(n)) for n in names], fmt(r["eta_med"], 2),
+            fmt(r["detection_to_green"]), *[fmt(r["green_before"].get(n)) + ("" if r["reason"].get(n) or r["green_before"].get(n) is None else " (cycle)")
+              for n in names], fmt(r["eta_med"], 2),
             "—" if not r["eta_at_request"] else f"{r['eta_at_request'][0]:.1f} / {r['eta_at_request'][1]:.1f}",
             fmt(r["detector_ms"], 0), f"{fmt(r['mqtt_ms'], 2)} ({fmt(r['mqtt_p95_ms'], 2)})", fmt(r["ctrl_ms"], 2),
             str(r["removed"])]) + " |")
     det = [r for r in rows if r["detected"]]
-    gb = [r["green_before"].get("J1") for r in det if r["green_before"].get("J1") is not None]
+    gb = [r["green_before"].get("J1") for r in det if r["green_before"].get("J1") is not None and r["reason"].get("J1")]
     agg = dict(runs=len(rows), detected_before_stop_line=len(det),
                green_before_J1_median=st.median(gb) if gb else None, green_before_J1_positive=sum(g > 0 for g in gb))
     lines.append("")
+    lines.append("(cycle) = no priority request at that junction: the value comes from the normal signal cycle.")
     lines.append(f"Runs {agg['runs']}, detected before the stop line {agg['detected_before_stop_line']}, "
                  f"J1 green before arrival: median {fmt(agg['green_before_J1_median'])} s, positive in {agg['green_before_J1_positive']}/{len(gb)}.")
     Path(str(a.out) + ".md").write_text("\n".join(lines) + "\n")
