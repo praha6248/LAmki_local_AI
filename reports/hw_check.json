@@ -1,0 +1,255 @@
+{
+  "devices": {
+    "CPU": "Intel(R) Core(TM) Ultra 7 165U",
+    "GPU": "Intel(R) Graphics (iGPU)",
+    "NPU": "Intel(R) AI Boost"
+  },
+  "openvino": "2026.5.0-23836-f36b4c17f38-releases/2026/5",
+  "model_bench": [
+    {
+      "model": "yolo_vehicle",
+      "device": "CPU",
+      "compile_s": 0.07,
+      "execution_devices": [
+        "CPU"
+      ],
+      "latency_ms_median": 13.41,
+      "usage": {
+        "seconds": 1.3816237729997738,
+        "cpu_busy_cores": 8.801238251422292,
+        "cpu_percent_of_machine": 62.86598751015923,
+        "gpu_engine_percent": {},
+        "gpu_awake_percent": 0.0,
+        "npu_busy_percent": 0.0
+      }
+    },
+    {
+      "model": "yolo_vehicle",
+      "device": "GPU",
+      "compile_s": 0.14,
+      "execution_devices": [
+        "GPU.0"
+      ],
+      "latency_ms_median": 4.25,
+      "usage": {
+        "seconds": 0.44025947600039217,
+        "cpu_busy_cores": 1.0221245073203113,
+        "cpu_percent_of_machine": 7.300889338002224,
+        "gpu_engine_percent": {
+          "compute": 100.9
+        },
+        "gpu_awake_percent": 0.0,
+        "npu_busy_percent": 0.0
+      }
+    },
+    {
+      "model": "yolo_vehicle",
+      "device": "NPU",
+      "compile_s": 0.02,
+      "execution_devices": [
+        "NPU.0"
+      ],
+      "latency_ms_median": 8.71,
+      "usage": {
+        "seconds": 0.9071396489998733,
+        "cpu_busy_cores": 0.08818928826250791,
+        "cpu_percent_of_machine": 0.6299234875893422,
+        "gpu_engine_percent": {},
+        "gpu_awake_percent": 0.0,
+        "npu_busy_percent": 91.1
+      }
+    },
+    {
+      "model": "yolo_lamp",
+      "device": "CPU",
+      "compile_s": 0.08,
+      "execution_devices": [
+        "CPU"
+      ],
+      "latency_ms_median": 13.8,
+      "usage": {
+        "seconds": 1.4024098210002194,
+        "cpu_busy_cores": 8.834792665073657,
+        "cpu_percent_of_machine": 63.10566189338326,
+        "gpu_engine_percent": {},
+        "gpu_awake_percent": 0.0,
+        "npu_busy_percent": 0.0
+      }
+    },
+    {
+      "model": "yolo_lamp",
+      "device": "GPU",
+      "compile_s": 0.14,
+      "execution_devices": [
+        "GPU.0"
+      ],
+      "latency_ms_median": 4.22,
+      "usage": {
+        "seconds": 0.43121396799961076,
+        "cpu_busy_cores": 0.9971847665203365,
+        "cpu_percent_of_machine": 7.1227483322881175,
+        "gpu_engine_percent": {
+          "compute": 100.0
+        },
+        "gpu_awake_percent": 0.0,
+        "npu_busy_percent": 0.0
+      }
+    },
+    {
+      "model": "yolo_lamp",
+      "device": "NPU",
+      "compile_s": 0.02,
+      "execution_devices": [
+        "NPU.0"
+      ],
+      "latency_ms_median": 8.72,
+      "usage": {
+        "seconds": 0.9072997530001885,
+        "cpu_busy_cores": 0.08817372619739011,
+        "cpu_percent_of_machine": 0.6298123299813579,
+        "gpu_engine_percent": {},
+        "gpu_awake_percent": 0.0,
+        "npu_busy_percent": 91.1
+      }
+    },
+    {
+      "model": "student_embed",
+      "device": "CPU",
+      "compile_s": 0.04,
+      "execution_devices": [
+        "CPU"
+      ],
+      "latency_ms_median": 15.4,
+      "usage": {
+        "seconds": 1.529570168000646,
+        "cpu_busy_cores": 7.9434080594561305,
+        "cpu_percent_of_machine": 56.73862899611522,
+        "gpu_engine_percent": {},
+        "gpu_awake_percent": 0.0,
+        "npu_busy_percent": 0.0
+      }
+    },
+    {
+      "model": "student_embed",
+      "device": "GPU",
+      "compile_s": 0.06,
+      "execution_devices": [
+        "GPU.0"
+      ],
+      "latency_ms_median": 4.03,
+      "usage": {
+        "seconds": 0.41674500099998113,
+        "cpu_busy_cores": 1.031806017992312,
+        "cpu_percent_of_machine": 7.3700429856593725,
+        "gpu_engine_percent": {
+          "compute": 100.5
+        },
+        "gpu_awake_percent": 0.0,
+        "npu_busy_percent": 0.0
+      }
+    },
+    {
+      "model": "student_embed",
+      "device": "NPU",
+      "compile_s": 0.02,
+      "execution_devices": [
+        "NPU.0"
+      ],
+      "latency_ms_median": 7.27,
+      "usage": {
+        "seconds": 0.7620332480000798,
+        "cpu_busy_cores": 0.06561393499721933,
+        "cpu_percent_of_machine": 0.46867096426585236,
+        "gpu_engine_percent": {},
+        "gpu_awake_percent": 0.0,
+        "npu_busy_percent": 93.7
+      }
+    },
+    {
+      "model": "temporal_tcn_lab",
+      "device": "CPU",
+      "compile_s": 0.03,
+      "execution_devices": [
+        "CPU"
+      ],
+      "latency_ms_median": 0.46,
+      "usage": {
+        "seconds": 0.06613462499990419,
+        "cpu_busy_cores": 4.838615173223874,
+        "cpu_percent_of_machine": 34.5615369515991,
+        "gpu_engine_percent": {},
+        "gpu_awake_percent": 0.0,
+        "npu_busy_percent": 0.0
+      }
+    },
+    {
+      "model": "temporal_tcn_lab",
+      "device": "GPU",
+      "compile_s": 1.02,
+      "execution_devices": [
+        "GPU.0"
+      ],
+      "latency_ms_median": 0.47,
+      "usage": {
+        "seconds": 0.0464089850001983,
+        "cpu_busy_cores": 1.0773775810822734,
+        "cpu_percent_of_machine": 7.695554150587667,
+        "gpu_engine_percent": {
+          "compute": 110.9
+        },
+        "gpu_awake_percent": 0.0,
+        "npu_busy_percent": 0.0
+      }
+    },
+    {
+      "model": "temporal_tcn_lab",
+      "device": "NPU",
+      "compile_s": 0.14,
+      "execution_devices": [
+        "NPU.0"
+      ],
+      "latency_ms_median": 0.9,
+      "usage": {
+        "seconds": 0.0937840070000675,
+        "cpu_busy_cores": 0.3198839648638551,
+        "cpu_percent_of_machine": 2.284885463313251,
+        "gpu_engine_percent": {},
+        "gpu_awake_percent": 0.0,
+        "npu_busy_percent": 82.5
+      }
+    }
+  ],
+  "pipeline": {
+    "placement": {
+      "yolo_vehicle": [
+        "GPU.0"
+      ],
+      "yolo_lamp": [
+        "GPU.0"
+      ],
+      "student_embed": [
+        "NPU.0"
+      ],
+      "temporal_tcn_lab": [
+        "CPU"
+      ]
+    },
+    "fps_per_run": [
+      44.3,
+      45.1,
+      46.1
+    ],
+    "average_usage": {
+      "seconds": 13.506281164000029,
+      "cpu_busy_cores": 0.9343800744825047,
+      "cpu_percent_of_machine": 6.674143389160749,
+      "gpu_engine_percent": {
+        "compute": 46.8
+      },
+      "gpu_awake_percent": 46.3,
+      "npu_busy_percent": 32.6
+    },
+    "peak_gpu_engine_percent": 50.8,
+    "peak_npu_busy_percent": 37.4
+  }
+}
