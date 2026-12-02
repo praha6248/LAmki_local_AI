@@ -180,7 +180,7 @@ pojazdy uprzywilejowane.
 |---|---|---|
 | **Siatka migotania bez progu** (`flicker.py`): 2×8 komórek dachu, bieżąca i poprzednia klatka, energia 1–5 Hz | reaguje na sam błysk: 0 % alarmów bez sygnału, 78 % przy mocnym | razem z `tcn2d` niższy recall na realnym teście |
 | **Dwustrumieniowy `tcn2d`**: strumień światła widzi tylko zmiany w czasie, z pasmem DFT 1–5 Hz | jw. | recall 37–57 % zamiast 73 % |
-| **Decyzja złożona z bramką światła** (`tcn_lab+tcn2d_X`, `min_light_prob`): typ z `tcn_lab`, błysk potwierdza model światła | z `tcn2d_v2band`: fałszywe alarmy na zgaszonych 7/14 zamiast 12/14; z `tcn2d_v6band` (trening z realnymi zgaszonymi): 4/7 zamiast 6/7 na odłożonych klipach | z `tcn2d_v2band` recall 50 % zamiast 73 %; wariant z `tcn2d_v6band` w ocenie |
+| **Decyzja złożona z bramką światła** (`tcn_lab+tcn2d_X`, `min_light_prob`): typ z `tcn_lab`, błysk potwierdza model światła | z `tcn2d_v2band`: fałszywe alarmy na zgaszonych 7/14 zamiast 12/14; z `tcn2d_v6band` (trening z realnymi zgaszonymi): 4/7 zamiast 6/7 na odłożonych klipach | recall 50 % zamiast 73 % (z `tcn2d_v2band` i z `tcn2d_v6band`, bramka 0,6) |
 | **Pary z realnych nagrań** (`paired_aug.py`): dorysowany / usunięty kogut na prawdziwych wozach | używane w treningu kandydatów | żaden kandydat nie przebił `tcn_lab` na realnym teście |
 | `tcn_v6`: trening z realnymi klipami ze zgaszonymi lampami | fałszywe alarmy na odłożonych zgaszonych 4/7 zamiast 6/7 | recall 50 % zamiast 73 % |
 
