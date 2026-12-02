@@ -143,8 +143,28 @@ w tym projekcie.
 | Cechy migania 6-D z adaptacyjnym progiem jasności (`flash_legacy.py`) | udział niebieskiego / czerwonego światła na dachu i grillu | tak |
 | TCN `tcn_lab` na oknie 16 próbek | typ pojazdu i światła z historii śladu | tak |
 | **Dwa niezależne alarmy (pojazd AND światła na tym samym śladzie)** | widać, którego warunku brakuje | tak |
+| **Przekazanie śladu przy zmianie ID** (`handover_iou=0.3`) | gdy ByteTrack nada pojazdowi nowe ID, nowe ID przejmuje okno cech i stan alarmu zgubionego śladu w tym samym miejscu, więc alarm nie znika | tak (backend `python`) |
 | Detektor lamp `lamp_int8` | rysuje ramkę belki dopiero po alarmie; **nie wpływa na decyzję** | tak, tylko wizualizacja |
 | **Backend DL Streamer zero-copy ze wspólnym modułem decyzyjnym** | ta sama logika w C++ / GStreamer, klatki w pamięci iGPU | opcja `--backend dlstreamer` |
+
+**Używane przy rozwoju i ocenie modeli:**
+
+| Element | Co robi | Używane |
+|---|---|---|
+| **Cyfrowe bliźniaki z warstw lamp** (Blender: proceduralny i fotograficzny; Omniverse RTX) | ta sama klatka z kogutem włączonym i wyłączonym, różniąca się tylko pikselami lamp | tak: wykryły, że `tcn_lab` reaguje na wygląd, i służą jako test regresji |
+| **Test regresji na bliźniakach** ([`training/twin_regression.py`](training/twin_regression.py)) | udział klatek z alarmem na bliźniaku bez sygnału i z sygnałem; błąd, gdy model alarmuje na wersji bez sygnału | tak, przy każdej zmianie modelu, przed realnym testem |
+| Realne klipy ze zgaszonymi lampami (`evaluate_lights_off_extra.py`) | dodatkowy test fałszywych alarmów, 14 klipów | tak |
+| Osobny tor oceny CARLA per pogoda (`evaluate_carla.py`) | wyniki syntetyczne zawsze osobno od realnych | tak |
+
+Wynik testu bliźniaków (Blender `blender_v2` test + para Omniverse, 7 grup):
+
+| Konfiguracja | Alarm bez sygnału | Alarm z sygnałem | Bliźniaki bez sygnału z alarmem |
+|---|---|---|---|
+| `tcn_lab` (domyślny) | 23 % klatek | 24 % klatek | 50 % |
+| `tcn_lab` + bramka światła `tcn2d_v6band` ≥ 0,6 | 1 % | 12 % | 17 % |
+
+`tcn_lab` alarmuje prawie tak samo bez sygnału i z sygnałem, czyli patrzy na
+wygląd; bramka światła odcina alarmy bez sygnału.
 
 **Czy model naprawdę wykrywa migające światło?** Częściowo. `tcn_lab` dostaje
 cechy migania, ale bliźniaki z Blendera i Omniverse pokazały, że w praktyce
@@ -160,11 +180,9 @@ pojazdy uprzywilejowane.
 |---|---|---|
 | **Siatka migotania bez progu** (`flicker.py`): 2×8 komórek dachu, bieżąca i poprzednia klatka, energia 1–5 Hz | reaguje na sam błysk: 0 % alarmów bez sygnału, 78 % przy mocnym | razem z `tcn2d` niższy recall na realnym teście |
 | **Dwustrumieniowy `tcn2d`**: strumień światła widzi tylko zmiany w czasie, z pasmem DFT 1–5 Hz | jw. | recall 37–57 % zamiast 73 % |
-| **Decyzja złożona** (`tcn_lab+tcn2d_X`, `min_light_prob`): typ z jednego modelu, światło z drugiego | bramka 0,6: fałszywe alarmy na zgaszonych 7/14 zamiast 12/14 | recall 50 % zamiast 73 % |
+| **Decyzja złożona z bramką światła** (`tcn_lab+tcn2d_X`, `min_light_prob`): typ z `tcn_lab`, błysk potwierdza model światła | z `tcn2d_v2band`: fałszywe alarmy na zgaszonych 7/14 zamiast 12/14; z `tcn2d_v6band` (trening z realnymi zgaszonymi): 4/7 zamiast 6/7 na odłożonych klipach | z `tcn2d_v2band` recall 50 % zamiast 73 %; wariant z `tcn2d_v6band` w ocenie |
 | **Pary z realnych nagrań** (`paired_aug.py`): dorysowany / usunięty kogut na prawdziwych wozach | używane w treningu kandydatów | żaden kandydat nie przebił `tcn_lab` na realnym teście |
-| **Cyfrowe bliźniaki z warstw lamp** (Blender, Omniverse) | wykryły skrót wyglądowy; test regresji | rola diagnostyczna |
 | `tcn_v6`: trening z realnymi klipami ze zgaszonymi lampami | fałszywe alarmy na odłożonych zgaszonych 4/7 zamiast 6/7 | recall 50 % zamiast 73 % |
-| **Przekazanie śladu przy zmianie ID** (`handover_iou`) | alarm nie znika, gdy ByteTrack nada pojazdowi nowe ID | w ocenie |
 
 **Jak ograniczyć fałszywe alarmy na zgaszonych lampach** (kolejność wg szans):
 
@@ -217,10 +235,27 @@ udziału w inferencji — zostaje po nim tylko lekki `student_int8.xml`
 ([`training/train_student.py`](training/train_student.py)).
 
 Sedno polega na asymetrii wejść: **nauczyciel widzi czysty crop 224×224,
-student ten sam crop celowo zepsuty** — rozmyciem, deszczem, nocną gammą
-i kompresją JPEG. Zmuszony dopasować swój embedding do reprezentacji
-nauczyciela, student uczy się odtwarzać czysty opis pojazdu z kiepskiej klatki
-z drogi, a nie zapamiętywać artefaktów konkretnego nagrania.
+student ten sam crop celowo zepsuty**. *Crop* to wycinek klatki z jednym
+pojazdem (ramka śladu z detektora). „Zepsuty” znaczy, że przed podaniem
+studentowi przechodzi losowe degradacje, które naśladują złe warunki na drodze
+([`training/common.py`](training/common.py), `robust_augment`):
+
+| Degradacja | Co naśladuje | Szansa |
+|---|---|---|
+| zmiana jasności i kontrastu (×0,6–1,4, ±30) | różne oświetlenie i ekspozycja kamery | 80 % |
+| gamma 1,5–2,5 | noc: obraz ciemnieje, jasne lampy zostają jasne | 25 % |
+| szum gaussowski | tani sensor, słabe światło | 30 % |
+| smugi deszczu | deszcz na szybie lub w powietrzu | 15 % |
+| rozmycie gaussowskie 3×3 / 5×5 | ruch, brak ostrości | 20 % |
+| zmniejszenie i ponowne powiększenie (30–70 %) | odległy pojazd w niskiej rozdzielczości | 15 % |
+| kompresja JPEG (jakość 20–80) | artefakty strumienia z kamery | 40 % |
+| przesunięcie kadru do 12 % | niedokładna ramka detektora | 30 % |
+
+Barwa nie jest nigdy zmieniana, bo kolor kogutów niesie informację o typie
+pojazdu i stanie świateł. Nauczyciel DINOv2 dostaje ten sam crop bez degradacji.
+Student musi dopasować swój embedding do embeddingu nauczyciela, więc uczy się
+odtwarzać czysty opis pojazdu z kiepskiej klatki z drogi, a nie zapamiętywać
+artefaktów konkretnego nagrania.
 
 Funkcja straty składa się z czterech części:
 
