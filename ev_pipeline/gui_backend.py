@@ -54,11 +54,7 @@ class GuiPipeline:
                     if metadata is not None:
                         metadata.write(result)
                     t_draw = time.perf_counter()
-                    threshold = self.detector.cfg.emergency_threshold
-                    visible_tracks = {
-                        tid for tid, track in self.detector.track_debug.items()
-                        if track["emergency_vehicle_detected"] and track["emergency_prob"] >= threshold
-                    }
+                    visible_tracks = visible_track_ids(self.detector.track_debug, self.detector.cfg.emergency_threshold)
                     boxes = [d for d in vehicles if d.track_id in visible_tracks]
                     raw = frame.copy() if hook is not None else None  # the app draws its own overlay
                     annotate_frame(frame, result, meter.current, meter.average, boxes=boxes)
@@ -91,39 +87,57 @@ class GuiPipeline:
 
     def _state(self, index, ts, info, result, meter, alerts, draw, elapsed, visible_tracks) -> dict:
         """Per-frame state in the format expected by ``src/evd/app.py``."""
-        dbg = getattr(self.detector, "track_debug", {})
-        tracks = []
-        for tid, d in dbg.items():
-            tracks.append({
-                "id": tid, "box": [int(v) for v in d["box"]], "det_conf": round(float(d["det_conf"]), 2),
-                "type": d["type"], "type_conf": round(float(d["type_conf"]), 2), "color": d["color"],
-                "transitions": d["transitions"], "score": round(float(d["score"]), 2), "level": round(float(d["level"]), 3),
-                "flashing": bool(d["flashing"]), "alternating": bool(d["alternating"]), "active": bool(d["active"]),
-                "assessed": bool(d.get("assessed", d["type"] is not None)),
-                "emergency_type": d.get("emergency_type", d["type"]),
-                "emergency_prob": round(float(d.get("emergency_prob", d["type_conf"] if d["type"] else 0.0)), 3),
-                "light_prob": round(float(d.get("light_prob", d["score"])), 3),
-                "emergency_vehicle_detected": d.get("emergency_vehicle_detected"),
-                "warning_lights_detected": d.get("warning_lights_detected"),
-                "show_vehicle_box": tid in visible_tracks,
-            })
-        cand = sorted(tracks, key=lambda x: (x["active"], x["score"]), reverse=True)
-        top = cand[0] if cand else None
+        tracks = track_states(getattr(self.detector, "track_debug", {}), visible_tracks)
         first = next((i for i, a in enumerate(alerts) if a), None)
         timings = dict(getattr(self.detector, "timings", {}))
         timings.update({"draw": draw, "total": elapsed})
-        for key in ("detect", "flash", "type", "decision"):
-            timings.setdefault(key, 0.0)
-        record = result.to_dict()
-        return {
-            "frame_index": index, "t_s": round(ts / 1000, 3), "total_frames": info.frame_count, "src_fps": round(info.fps, 2),
-            "size": [info.width, info.height], "fps": round(meter.current, 1), "fps_avg": round(meter.average, 1),
-            "emergency_active": result.emergency_active, "active": record["vehicles"], "tracks": tracks,
-            "emergency_vehicle_detected": result.emergency_vehicle_detected,
-            "warning_lights_detected": result.warning_lights_detected,
-            "wave": {"level": min(1.0, top["level"] * 20) if top else 0.0, "score": top["score"] if top else 0.0,
-                     "track": top["id"] if top else None, "color": top["color"] if top else None},
-            "timings_ms": {k: round(v * 1000, 2) for k, v in timings.items()},
-            "first_alert_s": round(first / info.fps, 2) if first is not None else None,
-            "record": record,
-        }
+        return gui_state(index, ts, info.frame_count, info.fps, (info.width, info.height), meter.current, meter.average,
+                         result.to_dict(), tracks, timings, first)
+
+
+def track_states(debug: dict, visible_tracks: set) -> list[dict]:
+    """Per-track state of the app (shared by the Python and DL Streamer backends)."""
+    tracks = []
+    for tid, d in debug.items():
+        tracks.append({
+            "id": tid, "box": [int(v) for v in d["box"]], "det_conf": round(float(d["det_conf"]), 2),
+            "type": d["type"], "type_conf": round(float(d["type_conf"]), 2), "color": d["color"],
+            "transitions": d["transitions"], "score": round(float(d["score"]), 2), "level": round(float(d["level"]), 3),
+            "flashing": bool(d["flashing"]), "alternating": bool(d["alternating"]), "active": bool(d["active"]),
+            "assessed": bool(d.get("assessed", d["type"] is not None)),
+            "emergency_type": d.get("emergency_type", d["type"]),
+            "emergency_prob": round(float(d.get("emergency_prob", d["type_conf"] if d["type"] else 0.0)), 3),
+            "light_prob": round(float(d.get("light_prob", d["score"])), 3),
+            "emergency_vehicle_detected": d.get("emergency_vehicle_detected"),
+            "warning_lights_detected": d.get("warning_lights_detected"),
+            "show_vehicle_box": tid in visible_tracks,
+            **({"flicker": round(float(d["flicker"]), 5)} if "flicker" in d else {}),
+        })
+    return tracks
+
+
+def visible_track_ids(debug: dict, emergency_threshold: float) -> set:
+    """Tracks whose vehicle box the app draws: vehicle alarm on and type score above the threshold."""
+    return {tid for tid, t in debug.items() if t["emergency_vehicle_detected"] and t["emergency_prob"] >= emergency_threshold}
+
+
+def gui_state(index: int, ts_ms: float, total_frames: int, src_fps: float, size: tuple[int, int], fps: float,
+              fps_avg: float, record: dict, tracks: list[dict], timings: dict, first_alert_frame: int | None) -> dict:
+    """Per-frame state in the format expected by ``src/evd/app.py``."""
+    cand = sorted(tracks, key=lambda x: (x["active"], x["score"]), reverse=True)
+    top = cand[0] if cand else None
+    timings = dict(timings)
+    for key in ("detect", "flash", "type", "decision"):
+        timings.setdefault(key, 0.0)
+    return {
+        "frame_index": index, "t_s": round(ts_ms / 1000, 3), "total_frames": total_frames, "src_fps": round(src_fps, 2),
+        "size": list(size), "fps": round(fps, 1), "fps_avg": round(fps_avg, 1),
+        "emergency_active": record["emergency_active"], "active": record["vehicles"], "tracks": tracks,
+        "emergency_vehicle_detected": record.get("emergency_vehicle_detected"),
+        "warning_lights_detected": record.get("warning_lights_detected"),
+        "wave": {"level": min(1.0, top["level"] * 20) if top else 0.0, "score": top["score"] if top else 0.0,
+                 "track": top["id"] if top else None, "color": top["color"] if top else None},
+        "timings_ms": {k: round(v * 1000, 2) for k, v in timings.items()},
+        "first_alert_s": round(first_alert_frame / src_fps, 2) if first_alert_frame is not None and src_fps else None,
+        "record": record,
+    }

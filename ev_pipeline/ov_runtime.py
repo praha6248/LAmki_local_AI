@@ -189,13 +189,15 @@ class YoloDetector:
 
 
 class StudentEmbedder:
-    """OpenVINO crop embedder with dynamic batching (CPU/GPU) and static fallback (NPU).
+    """OpenVINO crop embedder with dynamic batching (CPU) and static batch chunks (GPU, NPU).
 
-    On CPU and GPU the IR graph is reshaped to ``[1..max_batch, 3, H, W]`` with
-    an embedded ``uint8 BGR -> float32 RGB`` ImageNet PrePostProcessor, avoiding
+    On CPU the IR graph is reshaped to ``[1..max_batch, 3, H, W]`` with an
+    embedded ``uint8 BGR -> float32 RGB`` ImageNet PrePostProcessor, avoiding
     both zero-padding to ``static_batch`` when few vehicles are visible and
-    Python float32 array allocations. Devices requiring static shapes (such as
-    NPU) transparently fall back to static batch chunks.
+    Python float32 array allocations. GPU and NPU use static batch chunks: on
+    the iGPU the first inference of every new batch size took 2.5-3.4 s (the
+    live view froze whenever the number of vehicles changed), static batch 8
+    costs ~20 ms.
     """
 
     def __init__(
@@ -233,8 +235,8 @@ class StudentEmbedder:
         raw_shape = c.read_model(str(model_path)).input(0).get_partial_shape()
         size = int(raw_shape[2].get_length())
         for device in _candidate_devices(devices):
-            # NPU prefers static shapes; CPU and GPU support dynamic batching cleanly.
-            try_dynamic = not device.startswith("NPU")
+            # Only the CPU handles dynamic batching without recompiling per batch size.
+            try_dynamic = device.startswith("CPU")
             if try_dynamic:
                 try:
                     m = c.read_model(str(model_path))

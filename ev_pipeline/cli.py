@@ -36,11 +36,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--detector-device", default="GPU,CPU", help="OpenVINO device priority of YOLO11n")
     parser.add_argument("--embed-device", default="NPU,GPU,CPU", help="OpenVINO device priority of the embedding network")
     parser.add_argument("--detect-every", type=int, default=1, help="run the detector every N frames (default: 1)")
-    parser.add_argument("--threshold", type=float, help="threshold for the combined alarm (default: 0.45)")
+    parser.add_argument("--threshold", type=float, help="threshold for the combined alarm (default: 0.45; DL Streamer: 0.40)")
     parser.add_argument("--flicker-heatmap", action="store_true", help="overlay a flicker heatmap (cells and frequency) on each alarm")
     parser.add_argument("--hw-decode", action="store_true", help="request VA-API hardware decoding (Python backend)")
     parser.add_argument("--encoder", default="cv2", choices=["cv2", "qsv"], help="video encoder (qsv = FFmpeg h264_qsv)")
-    parser.add_argument("--zero-copy", action="store_true", help="DL Streamer: keep frames in Intel iGPU VASurface memory with vaapi-surface-sharing")
+    parser.add_argument("--zero-copy", action="store_true", help="DL Streamer: keep frames in Intel iGPU VA memory (VAMemory) with vaapi-surface-sharing")
+    parser.add_argument("--det-conf", type=float, help="DL Streamer: gvadetect confidence threshold (default: 0.30)")
+    parser.add_argument("--dls-tracker", default="short-term-imageless", choices=["short-term-imageless", "zero-term-imageless", "zero-term"], help="DL Streamer: gvatrack tracking type")
+    parser.add_argument("--flicker-gate", type=float, help="DL Streamer: roof flicker energy (1-5 Hz) the alarms need (default: 0.03; 0 disables)")
+    parser.add_argument("--min-box", type=int, help="DL Streamer: smallest vehicle box side in pixels (default: 16)")
+    parser.add_argument("--tracks-jsonl", help=argparse.SUPPRESS)  # DL Streamer: per-frame track states for the app
+    parser.add_argument("--gva-classify", action="store_true", help="DL Streamer: embed vehicle crops with gvaclassify (faster; default embeds them in gvapython like the Python backend)")
     parser.add_argument("--mqtt-address", help="DL Streamer: publish per-frame metadata to an MQTT broker (host:port)")
     parser.add_argument("--mqtt-topic", default="lamki/emergency", help="DL Streamer: MQTT topic for published alerts")
     parser.add_argument("--print-gst-pipeline", action="store_true", help="DL Streamer: print the resolved gst-launch-1.0 pipeline and exit")
@@ -95,6 +101,7 @@ def detector_from_args(args: argparse.Namespace):
 def _run_dlstreamer(args: argparse.Namespace) -> int:
     """Configure and launch (or print) the Intel DL Streamer backend."""
     from .dlstreamer import DlStreamerConfig, build_gst_pipeline, run_dlstreamer_pipeline
+    from .dlstreamer.pipeline import probe_video
 
     output_video, output_json, display = _resolve_outputs(args)
     dl_cfg = DlStreamerConfig(
@@ -103,8 +110,15 @@ def _run_dlstreamer(args: argparse.Namespace) -> int:
         detector_device=args.detector_device,
         embed_device=args.embed_device,
         detect_every=args.detect_every or 1,
+        fps=(probe_video(args.input) or {}).get("fps", 30.0),
         threshold=args.threshold,
         zero_copy=args.zero_copy,
+        gva_classify=args.gva_classify,
+        tracks_out=args.tracks_jsonl,
+        min_box=args.min_box,
+        flicker_gate=args.flicker_gate,
+        det_conf=args.det_conf,
+        tracker=args.dls_tracker,
         output_video=output_video,
         output_json=output_json,
         display=display,

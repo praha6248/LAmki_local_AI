@@ -27,12 +27,12 @@ gdy używasz NPU i iGPU. Oba extras są zadeklarowane jako wykluczające się;
 wybierz dokładnie jeden.
 
 ```bash
-python -m src.evd.app                                    # aplikacja okienkowa
+python -m src.evd.app                                    # aplikacja okienkowa (analiza przez DL Streamer)
 python -m ev_pipeline data/video.mp4 --no-display --json output/video.jsonl   # bez apki
 
-# backend Intel DL Streamer (GStreamer + elementy C++ OpenVINO, ta sama logika decyzji)
-python -m ev_pipeline data/video.mp4 --backend dlstreamer --zero-copy --no-display --json output/video.jsonl
-python -m ev_pipeline data/video.mp4 --backend dlstreamer --zero-copy --print-gst-pipeline
+# backend Intel DL Streamer (wymaga wtyczek DL Streamer, najprościej w Dockerze, patrz niżej)
+python -m ev_pipeline data/video.mp4 --backend dlstreamer --no-display
+python -m ev_pipeline data/video.mp4 --backend dlstreamer --print-gst-pipeline
 ```
 
 Aplikacja zapisuje wyniki w `output/app/`, CLI domyślnie w `output/`. Do szybkiej
@@ -317,16 +317,25 @@ Trzy niezależne stacki:
 
 | Stack | Plik compose | Dockerfile | Serwis | Przeznaczenie |
 |---|---|---|---|---|
-| CLI pipeline | `docker-compose.yml` | `Dockerfile` (python:3.12-slim) | `pipeline` | przebiegi bez GUI |
-| Aplikacja | `docker-compose.evd.yml` | `Dockerfile.evd` (openvino/ubuntu24_dev) | `evd` | okno RESCUE LENS |
-| DL Streamer | `docker-compose.dlstreamer.yml` | `Dockerfile.dlstreamer` (intel/dlstreamer) | `dlstreamer` | zero-copy VA-API |
+| CLI pipeline | `docker-compose.yml` | `Dockerfile` (openvino/ubuntu24_runtime) | `pipeline` | przebiegi bez GUI |
+| Aplikacja | `docker-compose.evd.yml` | `Dockerfile.evd` (intel/dlstreamer + Qt) | `evd` | okno aplikacji, analiza przez DL Streamer |
+| DL Streamer | `docker-compose.dlstreamer.yml` | `Dockerfile.dlstreamer` (intel/dlstreamer) | `dlstreamer` | backend GStreamer |
 
 ```bash
+export RENDER_GID=$(stat -c %g /dev/dri/renderD128)
+
+# Backend Python: YOLO na iGPU, embedding na NPU, TCN na CPU
 docker compose run --rm pipeline data/video.mp4 --no-display
 
-docker compose -f docker-compose.dlstreamer.yml run --rm dlstreamer \
-  data/video.mp4 --backend dlstreamer --zero-copy --no-display --json output/video.jsonl
+# Intel DL Streamer: iGPU (dekodowanie VA-API, YOLO, kodowanie H.264) + NPU (embedding)
+docker compose -f docker-compose.dlstreamer.yml run --rm dlstreamer data/video.mp4 --no-display
 ```
+
+Wszystkie obrazy korzystają z iGPU i NPU. Potrzebują dostępu do `/dev/dri` i `/dev/accel`,
+a `RENDER_GID` przekazuje do kontenera grupę `render` hosta (na komputerze bez NPU usuń wiersz
+`/dev/accel`). Obraz `pipeline` bazuje na `openvino/ubuntu24_runtime` ze sterownikiem NPU i nowszym sterownikiem
+iGPU z PPA Intela (`kobuk-team/intel-graphics`, klucz w `docker/`); zależności instaluje
+`uv sync --extra cpu`. Obrazy `evd` i `dlstreamer` bazują na `intel/dlstreamer` i mają wspólne warstwy.
 
 Stack `evd` składa się z plików nakładkowych — jeden daje dostęp do urządzeń,
 drugi okno:
@@ -343,6 +352,13 @@ xhost +local:docker
 docker compose -f docker-compose.evd.yml -f docker-compose.linux.yml -f docker-compose.gui-linux.yml run --rm evd
 ```
 
+Aplikacja okienkowa analizuje nagrania wyłącznie przez DL Streamer. W kontenerze `evd` wtyczki
+DL Streamer są w obrazie; uruchomiona natywnie korzysta z kontenera `dlstreamer` (wymaga Dockera).
+Nagranie wybiera się w oknie aplikacji (przeciągnięcie pliku albo okno wyboru). Na Linuksie nakładka
+`docker-compose.gui-linux.yml` montuje katalog domowy oraz `/media` i `/mnt` pod tymi samymi ścieżkami
+(tylko do odczytu), więc można otworzyć dowolne nagranie z komputera, np. `~/Pobrane/film.mp4`.
+Widoczne są też `data/` i `test_videos/` repozytorium oraz zbiór `../dataset_ujednolicony` (`/app/dataset`).
+
 Na Windows aplikację uruchamiają `scripts/run_app.bat` i
 `scripts/run_app_docker.bat`; wariant Docker wymaga Docker Desktop z WSLg.
 
@@ -354,17 +370,34 @@ stanowy moduł decyzyjny, [`ev_pipeline/decider.py`](ev_pipeline/decider.py).
 
 ### Użyte technologie i modele
 
+```text
+filesrc ! decodebin3 (VA-API na iGPU) ! videoconvert ! video/x-raw,format=BGRx
+  ! gvadetect   model=yolo11n_vehicle_ft.xml device=GPU threshold=0.30   (bez model-proc: metadane YOLO z IR)
+  ! gvatrack    tracking-type=short-term-imageless
+  ! gvapython   ev_pipeline/dlstreamer/gva_temporal.py   (embedding na NPU, cechy migania, TCN, JSON)
+  ! gvawatermark displ-avgfps=true displ-cfg=hide-roi=vehicle ! gvafpscounter
+  ! videoconvert ! vah264enc ! h264parse ! mp4mux ! filesink
+```
+
 | Etap | `--backend python` | `--backend dlstreamer` |
 |---|---|---|
-| Etykietowanie, trening i `lamki-quality` ([`training/`](training/)) | używane bezpośrednio | **bez zmian (100 % reużycia)** — nowo wyeksportowane wagi `.xml` działają od razu |
-| Wagi OpenVINO IR ([`models/`](models/)) | jak w sekcji [Modele](#modele) | **te same pliki `.xml` / `.bin`** + deskryptory JSON [`dlstreamer/model_proc/`](dlstreamer/model_proc/) (dynamiczna kopia studenta `[1..32]` generowana automatycznie dla CPU/GPU) |
-| Dekodowanie i konwersja barw | OpenCV `VideoCapture` → BGR NumPy w RAM CPU | `decodebin3 ! vapostproc ! video/x-raw(memory:VASurface)` (**zero-copy na iGPU**) |
-| Detekcja pojazdów i NMS | `YoloDetector` + `cv2.dnn.NMSBoxes` w Pythonie | **`gvadetect`** (parser `yolo_v8` w C++, `vaapi-surface-sharing` na `GPU`) |
-| Śledzenie wielu obiektów | `BYTETracker` (`ultralytics`) w Pythonie | **`gvatrack`** (`short-term-imageless` w C++) |
-| Skalowanie cropów i embedding | `letterbox_batch` + statyczny batch 8 w Pythonie | **`gvaclassify`** (`inference-region=roi-list`, sprzętowy crop i batching na `NPU`/`GPU`) |
-| Okno 16 próbek, TCN, histereza i otoczka belki | `EmbeddingTemporalDetector` (`buffer_ttl_s=1.0`) | **`TrackTemporalDecider`**, te same reguły, wołany w **`gvapython`** ([`ev_pipeline/dlstreamer/gva_temporal.py`](ev_pipeline/dlstreamer/gva_temporal.py)) |
-| Overlay, kodowanie MP4 i telemetria | `annotate_frame` + `VideoSink` / `JsonMetadataWriter` | **`gvawatermark ! vah264enc`**, `JsonMetadataWriter` i **`gvametapublish`** (MQTT / Kafka) |
-| Aplikacja okienkowa ([`src/evd/app.py`](src/evd/app.py)) | `GuiPipeline` (`--backend python`) | bez zmian |
+| Dekodowanie | OpenCV `VideoCapture` → BGR w RAM | `decodebin3` (VA-API na iGPU) → BGRx w RAM |
+| Detekcja pojazdów | `YoloDetector` + NMS w Pythonie | **`gvadetect`** na GPU, bez model-proc (metadane Ultralytics z IR) |
+| Śledzenie | `BYTETracker` (`ultralytics`) | **`gvatrack`** (`short-term-imageless`) |
+| Embedding | `StudentEmbedder` na NPU | ten sam `StudentEmbedder` w **`gvapython`** (opcjonalnie `--gva-classify`) |
+| Cechy migania, TCN, histereza | `EmbeddingTemporalDetector` | **`TrackTemporalDecider`** w `gvapython`, ta sama fotometria |
+| Wideo i telemetria | `annotate_frame` + `VideoSink` | **`gvawatermark` + `vah264enc`**, JSON i opcjonalnie `gvametapublish` (MQTT) |
+
+Ustawienia domyślne DL Streamera (`--det-conf 0.30`, `--threshold 0.40`) wybrano strojeniem
+na długich klipach `valid` i sprawdzono na `test`; backend Python zostaje przy 0,20 / 0,45.
+Opcje: `--dls-tracker`, `--detect-every`, `--gva-classify` (szybszy embedding na ramce z detektora,
+model był uczony na ramkach powiększonych o 10%, więc alarm jest mniej stabilny) i `--zero-copy`
+(klatki w pamięci VA, bez cech migania i ramki belki).
+
+Klatki w RAM są w formacie BGRx, bo przy 3-kanałowym BGR `gvadetect` zamienia w samej klatce
+kanały na RGB modelu (czerwony z niebieskim w wideo i w cechach migania). `gvapython` zapisuje
+każdą klatkę od razu do JSON Lines, a CLI po zakończeniu `gst-launch-1.0` składa z nich
+dokument `.json` w formacie backendu Python.
 
 ## Struktura repozytorium
 
@@ -374,6 +407,6 @@ stanowy moduł decyzyjny, [`ev_pipeline/decider.py`](ev_pipeline/decider.py).
 | [`ev_pipeline/dlstreamer/`](ev_pipeline/dlstreamer/) | builder topologii GStreamera i moduł decyzyjny dla `gvapython` |
 | [`src/evd/`](src/evd/) | aplikacja RESCUE LENS i generator raportów |
 | [`training/`](training/) | etykietowanie, budowa zbiorów, trening, eksport i ewaluacja |
-| [`dlstreamer/model_proc/`](dlstreamer/model_proc/) | deskryptory JSON modeli dla DL Streamera |
+| [`dlstreamer/model_proc/`](dlstreamer/model_proc/) | deskryptor JSON studenta dla `gvaclassify` (YOLO czyta metadane z IR) |
 | [`models/`](models/) | wagi OpenVINO IR |
 | `labels/`, `reports/`, `output/` | etykiety, raporty ewaluacji, artefakty przebiegów |

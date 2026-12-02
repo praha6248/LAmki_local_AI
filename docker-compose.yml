@@ -1,9 +1,23 @@
+# Python backend (CLI) on the Intel iGPU and NPU of a native Linux host.
+# Usage (from the repository root, video in data/):
+#   export RENDER_GID=$(stat -c %g /dev/dri/renderD128)
+#   docker compose run --rm pipeline data/video.mp4 --no-display
 services:
   pipeline:
     build: .
     image: lamki-ev-pipeline:latest
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    devices:
+      - /dev/dri:/dev/dri       # Intel iGPU (YOLO detectors)
+      - /dev/accel:/dev/accel   # Intel NPU (student embedder); remove on machines without one
+    group_add:
+      # Numeric on purpose: the host's render gid differs from the image's.
+      - "${RENDER_GID:?export RENDER_GID as the group id of /dev/dri/renderD128 (stat -c %g /dev/dri/renderD128)}"
+    environment:
+      # OpenVINO compile cache on the host, so later runs skip GPU/NPU compilation.
+      EV_OV_CACHE: /app/models/cache/ov_python
     volumes:
       - ./models:/app/models:ro
+      - ./models/cache:/app/models/cache
       - ./data:/app/data:ro
       - ./output:/app/output

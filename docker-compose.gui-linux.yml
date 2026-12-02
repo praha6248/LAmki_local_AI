@@ -6,3 +6,8 @@ services:
       QT_X11_NO_MITSHM: "1"
     volumes:
       - /tmp/.X11-unix:/tmp/.X11-unix:rw
+      # Videos from anywhere on the computer, at the same paths as on the host (read-only), so the
+      # file dialog and drag & drop from the host's file manager open them directly.
+      - ${HOME}:${HOME}:ro
+      - /media:/media:ro
+      - /mnt:/mnt:ro

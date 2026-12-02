@@ -21,10 +21,11 @@ import cv2
 import numpy as np
 
 from .detection import Detection, clip_box
-from .edge import WINDOW
-from .flash import NUM_EXTENDED_FLASH_FEATURES, FlashAnalyzer
+from .edge import EMBED_DIM, WINDOW
+from .flash import NUM_EXTENDED_FLASH_FEATURES, NUM_FLASH_FEATURES, FlashAnalyzer
+from .flash_legacy import LegacyFlashAnalyzer
+from .flicker import _cell_means, grid_roi, heatmap_from_window
 from .labels import CIVILIAN, VEHICLE_TYPES
-from .models.student import EMBED_DIM
 from .ov_runtime import compile_with_fallback
 
 GRID = 32
@@ -93,6 +94,11 @@ class TrackBuffer:
     updates: int = 0
     last_seen: int = 0
     trace: deque = field(default_factory=lambda: deque(maxlen=90))
+    # Threshold-free flicker grid of the roof area (flicker.py): one [frame, previous frame] grid
+    # per sample and the strongest 1-5 Hz cell energy of the window (the flicker gate's evidence).
+    grids: deque = field(default_factory=lambda: deque(maxlen=WINDOW))
+    prev_grid: np.ndarray | None = None
+    flicker: float = 0.0
 
     @property
     def active(self) -> bool:
@@ -116,6 +122,10 @@ class TemporalDecisionConfig:
     emergency_threshold: float = 0.85
     warning_lights_threshold: float = 0.55
     buffer_ttl_s: float = 1.0
+    # Flicker gate: the combined and the warning-light alarms need real 1-5 Hz flicker above the
+    # roof (strongest cell energy of the window). tcn_lab alone also fires on emergency vehicles
+    # with the lights off. 0 disables the gate.
+    flicker_gate: float = 0.0
 
 
 class TrackTemporalDecider:
@@ -134,6 +144,9 @@ class TrackTemporalDecider:
         self.feat_dim = int(shape[2].get_length())
         self.flash_dim = self.feat_dim - EMBED_DIM
         self.flash = FlashAnalyzer(extended=(self.flash_dim == NUM_EXTENDED_FLASH_FEATURES))
+        # 6-D models (tcn_lab) were trained on the legacy photometry, as in EmbeddingTemporalDetector
+        # (see flash_legacy.py); the new photometry switches their light alarm off.
+        self.legacy_flash = LegacyFlashAnalyzer() if self.flash_dim == NUM_FLASH_FEATURES else None
         self.min_samples = max(1, self.window // 2) if cfg.min_samples is None else cfg.min_samples
         if not 1 <= self.min_samples <= self.window:
             raise ValueError(f"min_samples must be between 1 and {self.window}")
@@ -159,11 +172,29 @@ class TrackTemporalDecider:
         The roof brightness baseline of ``track_id`` (rolling median) is used as
         the reference level, as in the Python runtime.
         """
-        buf = self.buffers.get(track_id) if track_id is not None else None
-        ref = float(np.median(buf.roof_levels)) if buf is not None and buf.roof_levels else None
-        feats, mask, roof_med = self.flash.analyze_with_level(crop, ref_value=ref)
+        if self.legacy_flash is not None:
+            feats, mask = self.legacy_flash.analyze(crop)
+            roof_med = 0.0  # the rolling roof baseline is not used by the legacy features
+        else:
+            buf = self.buffers.get(track_id) if track_id is not None else None
+            ref = float(np.median(buf.roof_levels)) if buf is not None and buf.roof_levels else None
+            feats, mask, roof_med = self.flash.analyze_with_level(crop, ref_value=ref)
         grid = (cv2.resize(mask.astype(np.float32), (GRID, GRID), interpolation=cv2.INTER_AREA) > 0).astype(np.uint8)
         return feats, grid, roof_med
+
+    def observe_grid(self, track_id: int, frame: np.ndarray, box: tuple[int, int, int, int], frame_index: int, sampled: bool) -> None:
+        """Measure the roof flicker grid of a track on every frame (a sample keeps [frame, previous frame])."""
+        buf = self.buffers.get(track_id)
+        if buf is None:
+            buf = self.buffers[track_id] = self._new_buffer(frame_index)
+        cur = _cell_means(grid_roi(frame, box))
+        if sampled:
+            prev = buf.prev_grid if buf.prev_grid is not None else cur
+            buf.grids.append(np.concatenate([cur, prev]))
+            if len(buf.grids) >= 4:
+                energy, _, _ = heatmap_from_window(np.stack(buf.grids), fps=self.cfg.sample_fps)
+                buf.flicker = float(energy.max())
+        buf.prev_grid = cur
 
     def _new_buffer(self, frame_index: int) -> TrackBuffer:
         w = self.window
@@ -185,9 +216,10 @@ class TrackTemporalDecider:
     def _update_alarms(self, buf: TrackBuffer) -> None:
         """Update each alarm from its own evidence (same rules as the Python runtime)."""
         ready = buf.updates >= self.cfg.min_updates
-        self._hysteresis(buf.combined, buf.score, self.cfg.threshold, ready)
+        flickers = self.cfg.flicker_gate <= 0 or buf.flicker >= self.cfg.flicker_gate
+        self._hysteresis(buf.combined, buf.score if flickers else 0.0, self.cfg.threshold, ready)
         self._hysteresis(buf.emergency, buf.p_emergency, self.cfg.emergency_threshold, True)
-        self._hysteresis(buf.warning_lights, buf.p_light, self.cfg.warning_lights_threshold, ready)
+        self._hysteresis(buf.warning_lights, buf.p_light if flickers else 0.0, self.cfg.warning_lights_threshold, ready)
 
     def prune(self, alive: set[int], frame_index: int, sampled: bool) -> None:
         """Retain occluded tracks up to ``buffer_ttl_s`` and drop expired ones."""
@@ -302,6 +334,7 @@ class TrackTemporalDecider:
                 "updates": buf.updates,
                 "emergency_vehicle_detected": buf.emergency.active,
                 "warning_lights_detected": buf.warning_lights.active,
+                "flicker": buf.flicker,
             }
             if not buf.active:
                 continue

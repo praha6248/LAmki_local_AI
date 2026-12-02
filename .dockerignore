@@ -9,7 +9,7 @@
 data
 output
 tests
-docker
+docker/*.yml
 Dockerfile
 docker-compose.yml
 *.md

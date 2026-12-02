@@ -2,18 +2,27 @@
 FROM intel/dlstreamer:2026.0.0-ubuntu24
 
 USER root
+
+# Keep the image's own OpenVINO (DL Streamer's C++ elements link against it) and
+# its Debian numpy; pip cannot replace the latter. Only OpenCV's Python bindings
+# are missing for gvapython. ByteTrack (ultralytics/PyTorch) is not needed here:
+# gvatrack does the tracking in C++.
+RUN python3 -c "import numpy; print('numpy==' + numpy.__version__)" > /tmp/constraints.txt \
+    && python3 -m pip install --no-cache-dir --break-system-packages -c /tmp/constraints.txt \
+        opencv-python-headless==4.11.0.86 \
+    && rm /tmp/constraints.txt
+
+# Append, do not replace: the base PYTHONPATH holds gstgva, which gvapython needs.
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PYTHONPATH=/app
+    PYTHONIOENCODING=utf-8 \
+    PYTHONPATH=/app:${PYTHONPATH}
 
 WORKDIR /app
-
-# Lightweight dependencies used by the shared TrackTemporalDecider inside gvapython
-RUN python3 -m pip install --no-cache-dir --break-system-packages opencv-python-headless numpy openvino
 
 COPY ev_pipeline ./ev_pipeline
 COPY dlstreamer ./dlstreamer
 
 USER dlstreamer
-ENTRYPOINT ["python3", "-m", "ev_pipeline"]
-CMD ["--backend", "dlstreamer", "--help"]
+ENTRYPOINT ["python3", "-m", "ev_pipeline", "--backend", "dlstreamer"]
+CMD ["--help"]
