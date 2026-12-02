@@ -1,0 +1,252 @@
+{
+ "tcn_lab": {
+  "split": "test",
+  "options": {},
+  "recall_lights_on": 0.375,
+  "false_alarm_rate_lights_off": 0.4,
+  "by_group": {
+   "active": {
+    "n": 4,
+    "alarm_rate": 0.25,
+    "median_time_to_alarm_s": 2.933333333333333,
+    "localisation_recall_iou30": 0.008620689655172414
+   },
+   "active_rolling_shutter": {
+    "n": 4,
+    "alarm_rate": 0.5,
+    "median_time_to_alarm_s": 3.3666666666666663,
+    "localisation_recall_iou30": 0.0603448275862069
+   },
+   "off_driving": {
+    "n": 2,
+    "alarm_rate": 0.5,
+    "median_time_to_alarm_s": 3.2,
+    "localisation_recall_iou30": null
+   },
+   "off_hazards": {
+    "n": 1,
+    "alarm_rate": 1.0,
+    "median_time_to_alarm_s": 2.8666666666666667,
+    "localisation_recall_iou30": null
+   },
+   "off_parked": {
+    "n": 2,
+    "alarm_rate": 0.0,
+    "median_time_to_alarm_s": null,
+    "localisation_recall_iou30": null
+   }
+  },
+  "by_weather": {
+   "day_clear/off": {
+    "n": 1,
+    "alarm_rate": 0.0,
+    "median_time_to_alarm_s": null,
+    "localisation_recall_iou30": null
+   },
+   "day_clear/on": {
+    "n": 2,
+    "alarm_rate": 0.5,
+    "median_time_to_alarm_s": 3.933333333333333,
+    "localisation_recall_iou30": 0.1
+   },
+   "night/off": {
+    "n": 2,
+    "alarm_rate": 0.0,
+    "median_time_to_alarm_s": null,
+    "localisation_recall_iou30": null
+   },
+   "night/on": {
+    "n": 4,
+    "alarm_rate": 0.0,
+    "median_time_to_alarm_s": null,
+    "localisation_recall_iou30": 0.0
+   },
+   "overcast/off": {
+    "n": 2,
+    "alarm_rate": 1.0,
+    "median_time_to_alarm_s": 3.033333333333333,
+    "localisation_recall_iou30": null
+   },
+   "overcast/on": {
+    "n": 2,
+    "alarm_rate": 1.0,
+    "median_time_to_alarm_s": 2.8666666666666663,
+    "localisation_recall_iou30": 0.038461538461538464
+   }
+  },
+  "clips": {
+   "blender_0005_a": {
+    "alarm": false,
+    "first_alarm_s": null,
+    "alarm_frame_frac": 0.0,
+    "alarm_events": 0,
+    "duration_s": 6.0,
+    "group": "active",
+    "beacon_visibility": 1.0,
+    "weather": "day_clear",
+    "scenario": "parked",
+    "lights": "on",
+    "loc_total": 180,
+    "loc_hits": 0
+   },
+   "blender_0005_b": {
+    "alarm": true,
+    "first_alarm_s": 3.933333333333333,
+    "alarm_frame_frac": 0.2,
+    "alarm_events": 5,
+    "duration_s": 6.0,
+    "group": "active_rolling_shutter",
+    "beacon_visibility": 1.0,
+    "weather": "day_clear",
+    "scenario": "parked",
+    "lights": "on",
+    "loc_total": 180,
+    "loc_hits": 36
+   },
+   "blender_0005_off": {
+    "alarm": false,
+    "first_alarm_s": null,
+    "alarm_frame_frac": 0.0,
+    "alarm_events": 0,
+    "duration_s": 6.0,
+    "group": "off_parked",
+    "beacon_visibility": null,
+    "weather": "day_clear",
+    "scenario": "parked",
+    "lights": "off"
+   },
+   "blender_0010_a": {
+    "alarm": false,
+    "first_alarm_s": null,
+    "alarm_frame_frac": 0.0,
+    "alarm_events": 0,
+    "duration_s": 6.0,
+    "group": "active",
+    "beacon_visibility": 1.0,
+    "weather": "night",
+    "scenario": "follow",
+    "lights": "on",
+    "loc_total": 180,
+    "loc_hits": 0
+   },
+   "blender_0010_b": {
+    "alarm": false,
+    "first_alarm_s": null,
+    "alarm_frame_frac": 0.0,
+    "alarm_events": 0,
+    "duration_s": 6.0,
+    "group": "active_rolling_shutter",
+    "beacon_visibility": 1.0,
+    "weather": "night",
+    "scenario": "follow",
+    "lights": "on",
+    "loc_total": 180,
+    "loc_hits": 0
+   },
+   "blender_0010_off": {
+    "alarm": false,
+    "first_alarm_s": null,
+    "alarm_frame_frac": 0.0,
+    "alarm_events": 0,
+    "duration_s": 6.0,
+    "group": "off_driving",
+    "beacon_visibility": null,
+    "weather": "night",
+    "scenario": "follow",
+    "lights": "off"
+   },
+   "blender_0015_a": {
+    "alarm": true,
+    "first_alarm_s": 2.933333333333333,
+    "alarm_frame_frac": 0.08333333333333333,
+    "alarm_events": 6,
+    "duration_s": 6.0,
+    "group": "active",
+    "beacon_visibility": 1.0,
+    "weather": "overcast",
+    "scenario": "crossing",
+    "lights": "on",
+    "loc_total": 156,
+    "loc_hits": 6
+   },
+   "blender_0015_b": {
+    "alarm": true,
+    "first_alarm_s": 2.8,
+    "alarm_frame_frac": 0.32222222222222224,
+    "alarm_events": 5,
+    "duration_s": 6.0,
+    "group": "active_rolling_shutter",
+    "beacon_visibility": 1.0,
+    "weather": "overcast",
+    "scenario": "crossing",
+    "lights": "on",
+    "loc_total": 156,
+    "loc_hits": 6
+   },
+   "blender_0015_neg": {
+    "alarm": true,
+    "first_alarm_s": 2.8666666666666667,
+    "alarm_frame_frac": 0.29444444444444445,
+    "alarm_events": 6,
+    "duration_s": 6.0,
+    "group": "off_hazards",
+    "beacon_visibility": null,
+    "weather": "overcast",
+    "scenario": "crossing",
+    "lights": "off"
+   },
+   "blender_0015_off": {
+    "alarm": true,
+    "first_alarm_s": 3.2,
+    "alarm_frame_frac": 0.24444444444444444,
+    "alarm_events": 1,
+    "duration_s": 6.0,
+    "group": "off_driving",
+    "beacon_visibility": null,
+    "weather": "overcast",
+    "scenario": "crossing",
+    "lights": "off"
+   },
+   "blender_0020_a": {
+    "alarm": false,
+    "first_alarm_s": null,
+    "alarm_frame_frac": 0.0,
+    "alarm_events": 0,
+    "duration_s": 6.0,
+    "group": "active",
+    "beacon_visibility": 1.0,
+    "weather": "night",
+    "scenario": "parked",
+    "lights": "on",
+    "loc_total": 180,
+    "loc_hits": 0
+   },
+   "blender_0020_b": {
+    "alarm": false,
+    "first_alarm_s": null,
+    "alarm_frame_frac": 0.0,
+    "alarm_events": 0,
+    "duration_s": 6.0,
+    "group": "active_rolling_shutter",
+    "beacon_visibility": 1.0,
+    "weather": "night",
+    "scenario": "parked",
+    "lights": "on",
+    "loc_total": 180,
+    "loc_hits": 0
+   },
+   "blender_0020_off": {
+    "alarm": false,
+    "first_alarm_s": null,
+    "alarm_frame_frac": 0.0,
+    "alarm_events": 0,
+    "duration_s": 6.0,
+    "group": "off_parked",
+    "beacon_visibility": null,
+    "weather": "night",
+    "scenario": "parked",
+    "lights": "off"
+   }
+  }
+ }
+}
