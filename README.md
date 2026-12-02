@@ -249,6 +249,20 @@ włączonymi, prawa z wyłączonymi; żółta ramka pokazuje powiększony obszar
 Geometria jest uproszczona (proceduralne bryły), więc zbiór służy głównie do
 kontrolowanych porównań sygnału błysku, a nie do nauki wyglądu pojazdu.
 
+#### Tryb fotograficzny Blendera
+
+Ten sam mechanizm warstw z realistycznym wyglądem: panorama HDR (Poly Haven,
+*German Town Street*, CC0) daje oświetlenie i tło, płaszczyzna jezdni
+odtwarza zdjęcie z cieniem pojazdu i poświatą kogutów, a pojazd to teksturowany
+model Mercedes Sprinter 413 (model Spaehling, opublikowany przez GRIP420 na
+Sketchfab, CC BY 4.0). Lampy są nałożone na koguty modelu i renderowane jako
+osobne warstwy, więc bliźniaki włączone / wyłączone nadal różnią się tylko
+światłem (`render_passes.py --hdri ... --gltf ...`, opis w
+[`sim/blender/README.md`](sim/blender/README.md)). Kamera jest nieruchoma
+(środek panoramy).
+
+![Tryb fotograficzny Blendera: ta sama klatka ze światłami włączonymi i wyłączonymi, z powiększeniem koguta w żółtej ramce](assets/synthetic/blender_photo_twins.jpg)
+
 ### Omniverse / OpenUSD
 
 [`sim/omniverse/replicator_beacons.py`](sim/omniverse/replicator_beacons.py)
