@@ -343,11 +343,41 @@ def build_gltf_vehicle(path: str, cls_kind: str, length_m: float, yaw_deg: float
     L, W, H = mx.x - mn.x, mx.y - mn.y, mx.z - mn.z
     rig = LampRig(name, lens_tint)
     top = mx.z
-    for side, g in ((1, "g0"), (-1, "g1")):
-        for k in range(2):
-            rig.add(g, "bar", (0.22, 0.2, 0.11), (mn.x + 0.68 * L, side * W * (0.12 + 0.17 * k), top + 0.02), root,
-                    light_dir=(0.0, 0.0, 0.1))
-        rig.add(g, "rear", (0.06, 0.2, 0.16), (mn.x + 0.01 * L, side * W * 0.38, top - 0.1), root, light_dir=(-0.3, 0, 0))
+
+    def bbox(o):
+        q = [o.matrix_world @ Vector(c) for c in o.bound_box]
+        lo = Vector([min(v[i] for v in q) for i in range(3)])
+        hi = Vector([max(v[i] for v in q) for i in range(3)])
+        return lo, hi
+
+    def cover(g, part, lo, hi, light_dir):
+        """Emissive unit slightly larger than the model's own lamp mesh, so it replaces it when lit."""
+        size = tuple(max(0.04, (hi[i] - lo[i]) * 1.08) for i in range(3))
+        rig.add(g, part, size, tuple((lo[i] + hi[i]) / 2 for i in range(3)), root, light_dir=light_dir)
+
+    meshes = [o for o in new if o.type == "MESH"]
+    own_rear = [o for o in meshes if "siren" in o.name.lower()]
+    own_bar = [o for o in meshes if "toplight" in o.name.lower() or "lightbar" in o.name.lower()]
+    if own_rear or own_bar:
+        # The model has its own beacon meshes: put the lamp units exactly on them.
+        for o in own_rear:
+            lo, hi = bbox(o)
+            cover("g0" if (lo.y + hi.y) > 0 else "g1", "rear", lo, hi, (-0.3, 0, 0))
+        for o in own_bar:
+            lo, hi = bbox(o)
+            mid = (lo.y + hi.y) / 2
+            cover("g0", "bar", Vector((lo.x, mid, lo.z)), Vector((hi.x, hi.y, hi.z)), (0, 0, 0.1))
+            cover("g1", "bar", Vector((lo.x, lo.y, lo.z)), Vector((hi.x, mid, hi.z)), (0, 0, 0.1))
+    else:
+        # Body width without mirrors: the widest mesh points near the roof.
+        upper = [q for q in pts if q.z > mn.z + 0.85 * H]
+        Wb = (max(q.y for q in upper) - min(q.y for q in upper)) if upper else W
+        for side, g in ((1, "g0"), (-1, "g1")):
+            for k in range(2):
+                rig.add(g, "bar", (0.22, 0.2, 0.11), (mn.x + 0.68 * L, side * Wb * (0.12 + 0.17 * k), top + 0.02), root,
+                        light_dir=(0.0, 0.0, 0.1))
+            rig.add(g, "rear", (0.06, 0.2, 0.16), (mn.x + 0.01 * L, side * (Wb * 0.5 - 0.14), top - 0.12), root,
+                    light_dir=(-0.3, 0, 0))
     for side, g in ((1, "g2"), (-1, "g3")):
         rig.add(g, "grille", (0.04, 0.14, 0.06), (mx.x + 0.02, side * W * 0.15, 0.22 * H), root, light_dir=(0.3, 0, 0))
     return root, rig, {"dims": (L, W, H), "kind": cls_kind}
