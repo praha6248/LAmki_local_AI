@@ -19,6 +19,7 @@ services:
     environment:
       # OpenVINO compile cache on the host, so later runs skip GPU/NPU compilation.
       EV_OV_CACHE: /app/models/cache/ov_dlstreamer
+      GST_REGISTRY: /app/models/cache/gst_registry.bin
     volumes:
       - ./ev_pipeline:/app/ev_pipeline:ro
       - ./dlstreamer:/app/dlstreamer:ro

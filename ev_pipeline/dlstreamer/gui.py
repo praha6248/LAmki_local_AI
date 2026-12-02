@@ -31,7 +31,7 @@ from .pipeline import _FPS_LINE, REPO_ROOT, dlstreamer_available
 
 COMPOSE_FILE = REPO_ROOT / "docker-compose.dlstreamer.yml"
 RENDER_NODE = Path("/dev/dri/renderD128")
-LEAD_S = 0.5
+LEAD_S = 0.2
 RATE_WINDOW_S = 1.5
 
 

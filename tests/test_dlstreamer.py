@@ -360,7 +360,8 @@ def test_device_priority_falls_back_to_available(monkeypatch):
     """A device list picks the first device OpenVINO can see, like compile_with_fallback."""
     monkeypatch.setattr(dls_pipeline, "_available_devices", lambda: ("CPU", "GPU.0"))
     assert dls_pipeline._primary_device("NPU,GPU,CPU") == "GPU"
-    assert dls_pipeline._primary_device("NPU") == "CPU"
+    assert dls_pipeline._primary_device("NPU,CPU") == "CPU"
+    assert dls_pipeline._primary_device("GPU") == "GPU"
 
 
 def test_json_document_is_assembled_from_gvapython_lines(sample_video: Path, tmp_path: Path):
