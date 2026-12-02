@@ -121,6 +121,7 @@ class EdgeConfig:
     # ``temporal="tcn_lab+tcn2d_grid"`` is a shorthand for the same.
     light_temporal: str | None = None
     buffer_ttl_s: float = 1.0  # keep track buffers alive across short ByteTrack occlusions
+    handover_iou: float = 0.3  # a new track id overlapping a recently lost one takes over its buffer and alarm (0 disables)
 
 
 
@@ -153,6 +154,7 @@ class _TrackBuffer:
     assessed: bool = False
     updates: int = 0
     last_seen: int = 0
+    box: tuple | None = None   # last tracked box, used to hand the buffer over to a new ByteTrack id
     trace: deque = field(default_factory=lambda: deque(maxlen=90))
 
 
@@ -259,6 +261,15 @@ class _BaseEdgeDetector:
             st.active = True
         elif st.active and st.below >= self.cfg.release:
             st.active = False
+
+
+def _box_iou(a, b) -> float:
+    """Intersection over union of two ``x1, y1, x2, y2`` boxes."""
+    ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    inter = ix * iy
+    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / union if union > 0 else 0.0
 
 
 def flicker_cells_box(hm: FlickerHeatmap, rel: float = 0.6) -> tuple[int, int, int, int] | None:
@@ -412,6 +423,29 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
             return None
         return FlickerHeatmap(clip_box(region, size[1], size[0]), (energy / peak).astype(np.float32), freq.astype(np.float32), src)
 
+    def _hand_over_lost(self, tracks, alive: set[int]) -> None:
+        """Re-key the buffer of a recently lost track to a new track id that appears in the same place.
+
+        ByteTrack sometimes gives the same vehicle a new id after a missed detection; without this the
+        new id starts from an empty window and the alarm drops out until ``min_updates`` samples pass.
+        """
+        if self.cfg.handover_iou <= 0:
+            return
+        lost = {tid: buf for tid, buf in self.buffers.items() if tid not in alive and buf.box is not None}
+        for t in tracks:
+            if t.track_id in self.buffers or not lost:
+                continue
+            best, best_iou = None, self.cfg.handover_iou
+            for tid, buf in lost.items():
+                ov = _box_iou(buf.box, t.box)
+                if ov >= best_iou:
+                    best, best_iou = tid, ov
+            if best is not None:
+                self.buffers[t.track_id] = self.buffers.pop(best)
+                if best in self._lamp_cache:
+                    self._lamp_cache[t.track_id] = self._lamp_cache.pop(best)
+                del lost[best]
+
     def _prune_and_gap_fill(self, alive: set[int], index: int, sampled: bool) -> None:
         """Drop expired buffers and insert zero-masked gap slots for occluded tracks."""
         ttl_frames = max(0, round(self.fps * self.cfg.buffer_ttl_s))
@@ -438,9 +472,11 @@ class EmbeddingTemporalDetector(_BaseEdgeDetector):
         step = max(1, round(self.fps / self.cfg.sample_fps))
         sampled = index % step == 0
         alive = {t.track_id for t in tracks}
+        self._hand_over_lost(tracks, alive)
         for t in tracks:
             if t.track_id in self.buffers:
                 self.buffers[t.track_id].last_seen = index
+                self.buffers[t.track_id].box = tuple(t.box)
         self._prune_and_gap_fill(alive, index, sampled)
 
         if sampled and tracks:
